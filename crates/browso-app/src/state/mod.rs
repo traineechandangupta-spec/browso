@@ -22,7 +22,7 @@ use browso_runtime::telemetry::Telemetry;
 use crate::engine::downloads::{render_downloads_html_with_settings, DownloadManager};
 use crate::engine::webview::WebViewHost;
 use crate::import::browser_import::import_bookmarks_from_browser;
-use crate::integrations::ext::{install_unpacked_extension, remove_extension, toggle_extension};
+use crate::integrations::ext::{install_from_chrome_web_store, install_unpacked_extension, remove_extension, toggle_extension};
 use crate::integrations::google::{build_google_auth_url, generate_pkce_pair, DEFAULT_GOOGLE_CLIENT_ID};
 use crate::integrations::sync::sync_bookmarks_with_drive;
 use crate::integrations::translate::translate_text;
@@ -286,6 +286,11 @@ impl AppState {
         match event {
             UiEvent::StartupComplete => {
                 self.webview.begin_prewarm(&self.profile_dir);
+                for ext in &self.extensions.extensions {
+                    if ext.enabled {
+                        self.webview.load_browser_extension(std::path::Path::new(&ext.path));
+                    }
+                }
                 let url = self
                     .tabs
                     .tabs
@@ -851,9 +856,21 @@ impl AppState {
             }
             WorkerEvent::ExtensionAction { action, id, path } => {
                 match action.as_str() {
+                    "install_cws" => {
+                        match install_from_chrome_web_store(&mut self.extensions, &self.profile_dir, path.trim()) {
+                            Ok(rec) => {
+                                self.webview.load_browser_extension(std::path::Path::new(&rec.path));
+                                self.telemetry.record(0, "INFO", "ext", format!("Installed CRX3 extension {} ({})", rec.name, rec.id));
+                            }
+                            Err(err) => self.telemetry.record(0, "WARN", "ext", err),
+                        }
+                    }
                     "install" => {
                         match install_unpacked_extension(&mut self.extensions, std::path::Path::new(path.trim())) {
-                            Ok(rec) => self.telemetry.record(0, "INFO", "ext", format!("Installed extension {}", rec.name)),
+                            Ok(rec) => {
+                                self.webview.load_browser_extension(std::path::Path::new(&rec.path));
+                                self.telemetry.record(0, "INFO", "ext", format!("Installed extension {}", rec.name));
+                            }
                             Err(err) => self.telemetry.record(0, "WARN", "ext", err),
                         }
                     }

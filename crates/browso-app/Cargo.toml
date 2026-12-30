@@ -19,6 +19,7 @@ sha2.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 crossbeam-channel.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

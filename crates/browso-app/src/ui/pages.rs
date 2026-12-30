@@ -215,14 +215,18 @@ pub fn render_extensions_html(extensions: &[ExtensionRecord], settings: &Setting
     }
     let body = format!(
         "<div class='card'>\
-           <form class='form' id='ext-form'>\
+           <form class='form' id='cws-form'>\
+             <input id='cws-input' placeholder='Chrome Web Store URL or 32-char Extension ID (CRX3 via WinHTTP)' style='flex:1' required />\
+             <button class='primary' type='submit'>Install CRX3</button>\
+           </form>\
+           <form class='form' id='ext-form' style='margin-top:8px'>\
              <input id='ext-path' placeholder='C:\\path\\to\\unpacked-extension-folder' style='flex:1' required />\
-             <button class='primary' type='submit'>Load Unpacked</button>\
+             <button type='submit'>Load Unpacked</button>\
            </form>\
          </div>\
          <div class='card'>{rows}</div>"
     );
-    let script = "document.getElementById('ext-form').addEventListener('submit',(e)=>{e.preventDefault();post({cmd:'extension_action',action:'install',path:document.getElementById('ext-path').value});});";
+    let script = "document.getElementById('cws-form').addEventListener('submit',(e)=>{e.preventDefault();post({cmd:'extension_action',action:'install_cws',path:document.getElementById('cws-input').value});});document.getElementById('ext-form').addEventListener('submit',(e)=>{e.preventDefault();post({cmd:'extension_action',action:'install',path:document.getElementById('ext-path').value});});";
     page_shell(l.extensions, "Manage unpacked Chromium extensions & CRX3 packages", settings, ipc_token, &body, script)
 }
 

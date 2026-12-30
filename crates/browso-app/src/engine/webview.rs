@@ -58,8 +58,8 @@ mod win_impl {
 
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
-        ICoreWebView2Environment, ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_4,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        ICoreWebView2Environment, ICoreWebView2Profile7, ICoreWebView2WebResourceRequestedEventArgs,
+        ICoreWebView2_13, ICoreWebView2_4, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     };
     use webview2_com::{
         CreateCoreWebView2ControllerCompletedHandler,
@@ -90,6 +90,7 @@ mod win_impl {
         webview: Option<ICoreWebView2>,
         pending_url: Option<String>,
         pending_html: Option<String>,
+        pending_extensions: Vec<String>,
         last_bounds: (i32, i32),
         chrome_top: i32,
     }
@@ -453,12 +454,19 @@ mod win_impl {
                                 let _ = controller.SetIsVisible(true);
                             }
 
-                            let (pending_url, pending_html) = {
+                            let (pending_url, pending_html, pending_exts) = {
                                 let mut h_mut = handles_ctrl.borrow_mut();
                                 h_mut.controller = Some(controller);
                                 h_mut.webview = Some(webview.clone());
-                                (h_mut.pending_url.take(), h_mut.pending_html.take())
+                                (
+                                    h_mut.pending_url.take(),
+                                    h_mut.pending_html.take(),
+                                    std::mem::take(&mut h_mut.pending_extensions),
+                                )
                             };
+                            for ext_dir in pending_exts {
+                                add_extension_to_webview(&webview, &ext_dir);
+                            }
 
                             if let Some(html) = pending_html {
                                 let h_str = HSTRING::from(html);
@@ -560,6 +568,31 @@ mod win_impl {
                 let wide = HSTRING::from(js);
                 unsafe {
                     let _ = wv.ExecuteScript(PCWSTR(wide.as_ptr()), None);
+                }
+            }
+        }
+
+        /// Loads an unpacked Chromium extension folder into the active WebView2 profile
+        /// via `ICoreWebView2_13::Profile()` -> `ICoreWebView2Profile7::AddBrowserExtension`.
+        pub fn load_browser_extension(&self, folder_path: &Path) {
+            let path_str = folder_path.to_string_lossy().to_string();
+            let mut h = self.handles.borrow_mut();
+            if let Some(wv) = &h.webview {
+                add_extension_to_webview(wv, &path_str);
+            } else {
+                h.pending_extensions.push(path_str);
+            }
+        }
+    }
+
+    fn add_extension_to_webview(webview: &ICoreWebView2, folder_path: &str) {
+        if let Ok(wv13) = webview.cast::<ICoreWebView2_13>() {
+            if let Ok(profile) = unsafe { wv13.Profile() } {
+                if let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() {
+                    let wide = HSTRING::from(folder_path);
+                    unsafe {
+                        let _ = profile7.AddBrowserExtension(PCWSTR(wide.as_ptr()), None);
+                    }
                 }
             }
         }
@@ -728,6 +761,8 @@ mod stub_impl {
         pub fn navigate_to_string(&self, _html: &str) {}
 
         pub fn execute_script(&self, _js: &str) {}
+
+        pub fn load_browser_extension(&self, _folder_path: &Path) {}
     }
 }
 
