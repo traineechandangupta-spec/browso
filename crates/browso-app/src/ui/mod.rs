@@ -1,5 +1,8 @@
 pub mod chrome;
 pub mod diagnostics;
+pub mod epub;
+pub mod error_page;
+pub mod favicon;
 pub mod home;
 pub mod lang;
 pub mod pages;

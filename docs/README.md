@@ -9,7 +9,7 @@
 
 ## 1. Documentation Index (Consolidated from 34 Reference Docs -> 10 Clean Blueprints)
 
-All 34 legacy/reference docs have been stripped of redundant boilerplate, `[UNKNOWN]` filler, and legacy Madify coupling, and reorganized into **10 greenfield build specifications** ready to drop into a brand-new `docs/` directory:
+All 34 legacy/reference docs have been stripped of redundant boilerplate, `[UNKNOWN]` filler, and legacy prototype coupling, and reorganized into **10 greenfield build specifications** ready to drop into a brand-new `docs/` directory:
 
 | # | Document | Purpose |
 |---|---|---|
@@ -30,15 +30,15 @@ All 34 legacy/reference docs have been stripped of redundant boilerplate, `[UNKN
 
 | Legacy Group (Removed) | Consolidated Into | Key Greenfield Change |
 |---|---|---|
-| `README.md` | `README.md` | Removed all Madify branch/backup references; defined greenfield 5-crate workspace. |
+| `README.md` | `README.md` | Removed all legacy branch/backup references; defined greenfield 5-crate workspace. |
 | `project-charter.md`, `prd.md`, `srs.md`, `user-flows.md`, `glossary.md`, `traceability.md`, `open-questions.md` | `01-product-and-requirements.md` | Resolved all `[UNKNOWN]` questions into concrete v1.0.0 standalone defaults; zero orphaned modules. |
 | `architecture.md`, `system-map.md`, `change-impact.md`, `dependencies.md`, `ADR-0001`, `ADR-0002` | `02-architecture-and-modules.md` | Designed modular crates from Day 1 (no monoliths to split later); added ADRs 0003-0005. |
 | `background-jobs-and-integrations.md` | `03-latency-and-workerization.md` | Replaced ad-hoc threads with 4-Lane Bounded Worker Runtime, startup pre-warm, and adaptive timers. |
-| `data-model.md`, `config-and-env.md`, `data-privacy-and-compliance.md` | `04-storage-and-data-model.md` | Eliminated all legacy Indonesian/Turkish/Madify filenames (`pengaturan.json`, `*.rusak`, `MADIFY_*`). |
+| `data-model.md`, `config-and-env.md`, `data-privacy-and-compliance.md` | `04-storage-and-data-model.md` | Eliminated all legacy legacy filenames. |
 | `product/idm-download-manager-plan.md` | `05-download-manager-spec.md` | Locked concrete defaults, sparse `.part` offset writes, work-stealing, and atomic token bucket. |
 | `product/media-player-plan.md` | `06-media-player-spec.md` | Replaced raw `file:///` with nonce-scoped `206`-range virtual host, session playlist, and Lane 2 `.srt` parsing. |
 | `tech-debt.md`, `invariants-and-gotchas.md` | `07-invariants-and-pitfall-prevention.md` | Converted post-hoc tech debt into Day-1 design rules (`DeferredUiAction`, bundled `rusqlite`, `semver`). |
-| `security.md`, `api-contracts.md`, `risk-register.md`, `ownership.md` | `08-security-and-integrations.md` | Removed hardcoded `madriztra/Madify` URLs; made updates & cloud sync cleanly configurable/opt-in. |
+| `security.md`, `api-contracts.md`, `risk-register.md`, `ownership.md` | `08-security-and-integrations.md` | Removed hardcoded upstream URLs; made updates & cloud sync cleanly configurable/opt-in. |
 | `dev-setup.md`, `deployment.md`, `release-process.md`, `testing.md`, `observability.md`, `runbook.md`, `troubleshooting.md`, `product/roadmap.md` | `09-build-test-and-roadmap.md` | Unified into a clean-room M0-M5 build, CI, local diagnostics, and release playbook. |
 
 ---

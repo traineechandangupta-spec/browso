@@ -29,5 +29,8 @@ pub enum UiEvent {
     NewTab,
     SelectTab(usize),
     CloseTab(usize),
+    DuplicateTab(usize),
+    CloseOtherTabs(usize),
+    MouseMove(i32, i32),
     Resize(i32, i32),
 }

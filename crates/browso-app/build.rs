@@ -1,16 +1,63 @@
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../assets/browso.ico");
+
     #[cfg(target_os = "windows")]
     {
         let mut res = winresource::WindowsResource::new();
+        let ico_path = std::path::Path::new("../../assets/browso.ico");
+        if ico_path.exists() {
+            res.set_icon("../../assets/browso.ico");
+        }
         res.set("ProductName", "Browso")
             .set("FileDescription", "Browso Standalone Browser & Media Player")
+            .set("CompanyName", "Browso")
+            .set("LegalCopyright", "Copyright (C) 2026 Browso. MIT License.")
             .set("ProductVersion", "1.0.0")
             .set("FileVersion", "1.0.0.0")
             .set("InternalName", "Browso.exe")
-            .set("OriginalFilename", "Browso.exe");
+            .set("OriginalFilename", "Browso.exe")
+            .set_manifest(BROWSE_MANIFEST);
         if let Err(e) = res.compile() {
             println!("cargo:warning=winresource skipped: {e}");
         }
     }
-    println!("cargo:rerun-if-changed=build.rs");
 }
+
+#[cfg(target_os = "windows")]
+const BROWSE_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="Browso.Browser" version="1.0.0.0" processorArchitecture="*"/>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+    </application>
+  </compatibility>
+</assembly>"#;

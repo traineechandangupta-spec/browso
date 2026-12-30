@@ -5,7 +5,7 @@ pub mod tabs;
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use browso_core::adblock::FilterEngine;
@@ -16,14 +16,18 @@ use browso_core::model::{
 };
 use browso_download::queue::DownloadQueue;
 use browso_runtime::persist::{PersistHandle, StoreKind};
-use browso_runtime::pool::WorkerEvent;
+use browso_runtime::pool::{ComputePool, WorkerEvent};
 use browso_runtime::telemetry::Telemetry;
 
 use crate::engine::downloads::{render_downloads_html_with_settings, DownloadManager};
-use crate::engine::webview::WebViewHost;
+use crate::engine::webview::{WebViewHost, WebViewShared};
 use crate::import::browser_import::import_bookmarks_from_browser;
-use crate::integrations::ext::{install_from_chrome_web_store, install_unpacked_extension, remove_extension, toggle_extension};
-use crate::integrations::google::{build_google_auth_url, generate_pkce_pair, DEFAULT_GOOGLE_CLIENT_ID};
+use crate::integrations::ext::{
+    install_from_chrome_web_store, install_unpacked_extension, remove_extension, toggle_extension,
+};
+use crate::integrations::google::{
+    build_google_auth_url, generate_pkce_pair, DEFAULT_GOOGLE_CLIENT_ID,
+};
 use crate::integrations::sync::sync_bookmarks_with_drive;
 use crate::integrations::translate::translate_text;
 use crate::integrations::update::check_latest_release;
@@ -31,15 +35,18 @@ use crate::integrations::vault::{delete_password, upsert_password};
 use crate::state::commands::{DeferredUiAction, PendingCommandQueue};
 use crate::state::events::UiEvent;
 use crate::state::tabs::{TabKind, TabManager};
-use crate::ui::chrome::ChromeState;
+use crate::ui::chrome::{ChromeHit, ChromeState, DEFAULT_BOOKMARKS_BAR};
 use crate::ui::diagnostics::render_diagnostics_html;
-use crate::ui::home::render_home_html;
+use crate::ui::epub::{epub_theme_for_settings, render_epub_reader_html};
+use crate::ui::favicon::FaviconCache;
 use crate::ui::pages::{
     render_bookmarks_html, render_extensions_html, render_history_html, render_memory_html,
     render_notes_html, render_passwords_html, render_translate_html,
 };
 use crate::ui::player::EMBEDDED_PLAYER_HTML;
-use crate::ui::scene::DirtyRects;
+use crate::ui::scene::{
+    hit_test_new_tab, is_native_new_tab_url, DirtyRects, NewTabHit, SPEED_DIAL_TILES,
+};
 use crate::ui::settings::render_settings_html;
 
 fn unix_secs_now() -> u64 {
@@ -47,6 +54,25 @@ fn unix_secs_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn friendly_internal_title(url: &str) -> Option<&'static str> {
+    match url {
+        "browso://home" | "about:blank" | "" => Some("New Tab"),
+        "browso://epub" | "browso://reader" | "browso://books" => Some("EPUB Reader"),
+        "browso://settings" => Some("Settings"),
+        "browso://downloads" => Some("Downloads"),
+        "browso://diagnostics" => Some("Diagnostics"),
+        "browso://history" => Some("History"),
+        "browso://bookmarks" => Some("Bookmarks"),
+        "browso://notes" => Some("Notes"),
+        "browso://passwords" => Some("Passwords"),
+        "browso://extensions" => Some("Extensions"),
+        "browso://memory" => Some("Memory"),
+        "browso://translate" => Some("Translate"),
+        "browso://player" => Some("Media Player"),
+        _ => None,
+    }
 }
 
 pub struct AppState {
@@ -61,6 +87,8 @@ pub struct AppState {
     pub telemetry: Telemetry,
     pub webview: WebViewHost,
     pub chrome: ChromeState,
+    pub favicons: FaviconCache,
+    pub pool: Option<Arc<ComputePool>>,
     pub bookmarks: BookmarksState,
     pub history: HistoryState,
     pub notes: NotesState,
@@ -78,7 +106,7 @@ impl AppState {
         profile_dir: PathBuf,
         window: WindowPlace,
         settings: Settings,
-        tabs: TabManager,
+        mut tabs: TabManager,
         adblock: FilterEngine,
         downloads: DownloadQueue,
         download_mgr: DownloadManager,
@@ -87,7 +115,13 @@ impl AppState {
         webview: WebViewHost,
     ) -> Self {
         let width = window.width;
+        let height = window.height;
         let show_bookmarks_bar = settings.show_bookmarks_bar;
+        for t in &mut tabs.tabs {
+            if let Some(label) = friendly_internal_title(&t.url) {
+                t.title = label.to_string();
+            }
+        }
         let initial_url = tabs
             .tabs
             .get(tabs.active)
@@ -96,10 +130,15 @@ impl AppState {
         let chrome = ChromeState {
             address_text: initial_url,
             width,
+            height,
             show_bookmarks_bar,
             ..ChromeState::default()
         };
+        if let Ok(mut shared_s) = webview.shared.settings.write() {
+            *shared_s = settings.clone();
+        }
         webview.set_chrome_height(chrome.total_height());
+        let favicons = FaviconCache::new(&profile_dir);
         Self {
             profile_dir,
             window,
@@ -112,6 +151,8 @@ impl AppState {
             telemetry,
             webview,
             chrome,
+            favicons,
+            pool: None,
             bookmarks: BookmarksState::default(),
             history: HistoryState::default(),
             notes: NotesState::default(),
@@ -122,6 +163,49 @@ impl AppState {
             dirty: DirtyRects::full(),
             deferred_actions: PendingCommandQueue::new(),
         }
+    }
+
+    pub fn set_compute_pool(&mut self, pool: Arc<ComputePool>) {
+        self.pool = Some(pool);
+        self.prefetch_default_favicons();
+    }
+
+    pub fn prefetch_default_favicons(&mut self) {
+        let Some(pool) = self.pool.clone() else {
+            return;
+        };
+        for tile in SPEED_DIAL_TILES {
+            self.favicons.ensure_requested(tile.url, &pool);
+        }
+        for bm in DEFAULT_BOOKMARKS_BAR {
+            self.favicons.ensure_requested(bm.url, &pool);
+        }
+        let tab_urls: Vec<String> = self.tabs.tabs.iter().map(|t| t.url.clone()).collect();
+        for url in tab_urls {
+            self.favicons.ensure_requested(&url, &pool);
+        }
+    }
+
+    fn request_favicon(&mut self, url: &str) {
+        if let Some(pool) = self.pool.clone() {
+            self.favicons.ensure_requested(url, &pool);
+        }
+    }
+
+    pub fn active_tab_id(&self) -> u64 {
+        self.tabs
+            .tabs
+            .get(self.tabs.active)
+            .map(|t| t.id)
+            .unwrap_or(1)
+    }
+
+    pub fn active_tab_url(&self) -> &str {
+        self.tabs
+            .tabs
+            .get(self.tabs.active)
+            .map(|t| t.url.as_str())
+            .unwrap_or("browso://home")
     }
 
     pub fn active_download_count(&self) -> usize {
@@ -190,38 +274,37 @@ impl AppState {
     }
 
     fn is_downloads_tab_active(&self) -> bool {
-        self.tabs
-            .tabs
-            .get(self.tabs.active)
-            .map(|t| t.url == "browso://downloads")
-            .unwrap_or(false)
+        self.active_tab_url() == "browso://downloads"
     }
 
     fn refresh_downloads_view_if_active(&self) {
         if self.is_downloads_tab_active() {
+            let tab_id = self.active_tab_id();
             let html = render_downloads_html_with_settings(
                 &self.downloads,
                 &self.download_mgr.metrics,
                 &self.settings,
                 &self.webview.shared.ipc_token,
             );
-            self.webview.navigate_to_string(&html);
+            self.webview.navigate_tab_to_string(tab_id, &html);
         }
     }
 
     fn render_url_in_webview(&self, url: &str) {
+        let tab_id = self.active_tab_id();
+        if is_native_new_tab_url(url) {
+            // 0 ms native double-buffered GDI+ New Tab scene — hide WebView2 controllers.
+            self.webview.activate_tab(tab_id, true);
+            return;
+        }
         match url {
-            "browso://home" | "about:blank" => {
-                let html = render_home_html(
-                    &self.settings,
-                    self.active_download_count(),
-                    &self.webview.shared.ipc_token,
-                );
-                self.webview.navigate_to_string(&html);
+            "browso://epub" | "browso://reader" | "browso://books" => {
+                let html = render_epub_reader_html(&self.settings);
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://diagnostics" => {
                 let html = render_diagnostics_html(&self.telemetry);
-                self.webview.navigate_to_string(&html);
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://downloads" => {
                 let html = render_downloads_html_with_settings(
@@ -230,31 +313,51 @@ impl AppState {
                     &self.settings,
                     &self.webview.shared.ipc_token,
                 );
-                self.webview.navigate_to_string(&html);
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://settings" => {
                 let html = render_settings_html(&self.settings, false, &self.webview.shared.ipc_token);
-                self.webview.navigate_to_string(&html);
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://history" => {
-                let html = render_history_html(&self.history.visits, &self.settings, &self.webview.shared.ipc_token);
-                self.webview.navigate_to_string(&html);
+                let html = render_history_html(
+                    &self.history.visits,
+                    &self.settings,
+                    &self.webview.shared.ipc_token,
+                );
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://bookmarks" => {
-                let html = render_bookmarks_html(&self.bookmarks.items, &self.settings, &self.webview.shared.ipc_token);
-                self.webview.navigate_to_string(&html);
+                let html = render_bookmarks_html(
+                    &self.bookmarks.items,
+                    &self.settings,
+                    &self.webview.shared.ipc_token,
+                );
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://notes" => {
-                let html = render_notes_html(&self.notes.notes, &self.settings, &self.webview.shared.ipc_token);
-                self.webview.navigate_to_string(&html);
+                let html = render_notes_html(
+                    &self.notes.notes,
+                    &self.settings,
+                    &self.webview.shared.ipc_token,
+                );
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://passwords" => {
-                let html = render_passwords_html(&self.passwords.entries, &self.settings, &self.webview.shared.ipc_token);
-                self.webview.navigate_to_string(&html);
+                let html = render_passwords_html(
+                    &self.passwords.entries,
+                    &self.settings,
+                    &self.webview.shared.ipc_token,
+                );
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://extensions" => {
-                let html = render_extensions_html(&self.extensions.extensions, &self.settings, &self.webview.shared.ipc_token);
-                self.webview.navigate_to_string(&html);
+                let html = render_extensions_html(
+                    &self.extensions.extensions,
+                    &self.settings,
+                    &self.webview.shared.ipc_token,
+                );
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://memory" => {
                 let html = render_memory_html(
@@ -265,7 +368,7 @@ impl AppState {
                     &self.settings,
                     &self.webview.shared.ipc_token,
                 );
-                self.webview.navigate_to_string(&html);
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
             "browso://translate" => {
                 let html = render_translate_html(
@@ -273,11 +376,21 @@ impl AppState {
                     &self.settings,
                     &self.webview.shared.ipc_token,
                 );
-                self.webview.navigate_to_string(&html);
+                self.webview.navigate_tab_to_string(tab_id, &html);
             }
-            "browso://player" => {}
+            "browso://player" => {
+                self.webview.activate_tab(tab_id, false);
+            }
             other => {
-                self.webview.navigate(other);
+                self.webview.navigate_tab(tab_id, other);
+            }
+        }
+    }
+
+    fn set_active_tab_title_if_internal(&mut self, url: &str) {
+        if let Some(title) = friendly_internal_title(url) {
+            if let Some(t) = self.tabs.tabs.get_mut(self.tabs.active) {
+                t.title = title.to_string();
             }
         }
     }
@@ -291,26 +404,75 @@ impl AppState {
                         self.webview.load_browser_extension(std::path::Path::new(&ext.path));
                     }
                 }
-                let url = self
-                    .tabs
-                    .tabs
-                    .get(self.tabs.active)
-                    .map(|t| t.url.clone())
-                    .unwrap_or_else(|| "browso://home".to_string());
+                let url = self.active_tab_url().to_string();
+                self.request_favicon(&url);
                 self.render_url_in_webview(&url);
                 None
             }
             UiEvent::RequestOpenMedia => Some(DeferredUiAction::OpenFilePicker),
             UiEvent::OpenMediaFiles(paths) => {
+                let mut epub_paths = Vec::new();
+                let mut media_paths = Vec::new();
+                for p in paths {
+                    let is_epub = p
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|ext| ext.eq_ignore_ascii_case("epub"))
+                        .unwrap_or(false);
+                    if is_epub {
+                        epub_paths.push(p);
+                    } else {
+                        media_paths.push(p);
+                    }
+                }
+
+                // If the user dropped/selected .epub files, open them in the embedded EPUB Reader.
+                if !epub_paths.is_empty() {
+                    let mut virtual_books = Vec::new();
+                    {
+                        let mut bridge = self
+                            .webview
+                            .shared
+                            .media_bridge
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        for ep in epub_paths {
+                            let name = ep
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("book.epub")
+                                .to_string();
+                            let vurl = bridge.register_user_selected_file(ep);
+                            virtual_books.push(serde_json::json!({ "name": name, "url": vurl }));
+                        }
+                    }
+                    let tab_id = self.tabs.open_tab("browso://epub", TabKind::Normal);
+                    self.set_active_tab_title_if_internal("browso://epub");
+                    self.chrome.editing_address = false;
+                    self.chrome.address_text = "browso://epub".to_string();
+                    let json = serde_json::to_string(&virtual_books)
+                        .unwrap_or_else(|_| "[]".into())
+                        .replace('&', "\\u0026")
+                        .replace('<', "\\u003c")
+                        .replace('>', "\\u003e");
+                    let boot_script = format!(
+                        "<script>window.addEventListener('load',async()=>{{const items={json};const inp=document.querySelector('input[type=\"file\"]');if(!inp)return;const dt=new DataTransfer();for(const it of items){{try{{const res=await fetch(it.url);if(res.ok){{const blob=await res.blob();dt.items.add(new File([blob],it.name,{{type:'application/epub+zip'}}));}}}}catch(_){{}}}}if(dt.files.length){{inp.files=dt.files;inp.dispatchEvent(new Event('change',{{bubbles:true}}));}}}});</script></body>"
+                    );
+                    let html = render_epub_reader_html(&self.settings).replace("</body>", &boot_script);
+                    self.webview.navigate_tab_to_string(tab_id, &html);
+                    self.dirty.mark_all();
+                }
+
+                // Register standard audio/video files in the native Media Player.
                 let mut playlist_items = Vec::new();
-                {
+                if !media_paths.is_empty() {
                     let mut bridge = self
                         .webview
                         .shared
                         .media_bridge
                         .write()
                         .unwrap_or_else(|e| e.into_inner());
-                    for path in paths {
+                    for path in media_paths {
                         let title = path
                             .file_name()
                             .and_then(|s| s.to_str())
@@ -324,7 +486,8 @@ impl AppState {
                     }
                 }
                 if !playlist_items.is_empty() {
-                    self.tabs.open_tab("browso://player", TabKind::Normal);
+                    let tab_id = self.tabs.open_tab("browso://player", TabKind::Normal);
+                    self.set_active_tab_title_if_internal("browso://player");
                     self.chrome.editing_address = false;
                     self.chrome.address_text = "browso://player".to_string();
                     let json = serde_json::to_string(&playlist_items)
@@ -336,7 +499,7 @@ impl AppState {
                         "</body>",
                         &format!("<script>window.addEventListener('DOMContentLoaded',()=>window.browsoLoadPlaylist({json}));</script></body>"),
                     );
-                    self.webview.navigate_to_string(&html);
+                    self.webview.navigate_tab_to_string(tab_id, &html);
                     self.dirty.mark_all();
                 }
                 None
@@ -344,6 +507,7 @@ impl AppState {
             UiEvent::OpenDownloads => {
                 if !self.is_downloads_tab_active() {
                     self.tabs.open_tab("browso://downloads", TabKind::Normal);
+                    self.set_active_tab_title_if_internal("browso://downloads");
                 }
                 self.chrome.editing_address = false;
                 self.chrome.address_text = "browso://downloads".to_string();
@@ -409,14 +573,10 @@ impl AppState {
                 None
             }
             UiEvent::OpenSettings => {
-                let already = self
-                    .tabs
-                    .tabs
-                    .get(self.tabs.active)
-                    .map(|t| t.url == "browso://settings")
-                    .unwrap_or(false);
+                let already = self.active_tab_url() == "browso://settings";
                 if !already {
                     self.tabs.open_tab("browso://settings", TabKind::Normal);
+                    self.set_active_tab_title_if_internal("browso://settings");
                 }
                 self.chrome.editing_address = false;
                 self.chrome.address_text = "browso://settings".to_string();
@@ -426,6 +586,7 @@ impl AppState {
             }
             UiEvent::OpenDiagnostics => {
                 self.tabs.open_tab("browso://diagnostics", TabKind::Normal);
+                self.set_active_tab_title_if_internal("browso://diagnostics");
                 self.chrome.editing_address = false;
                 self.chrome.address_text = "browso://diagnostics".to_string();
                 self.render_url_in_webview("browso://diagnostics");
@@ -444,12 +605,7 @@ impl AppState {
                 None
             }
             UiEvent::Reload => {
-                let active_url = self
-                    .tabs
-                    .tabs
-                    .get(self.tabs.active)
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
+                let active_url = self.active_tab_url().to_string();
                 if active_url.starts_with("browso://") {
                     self.render_url_in_webview(&active_url);
                 } else {
@@ -461,6 +617,9 @@ impl AppState {
                 self.settings.show_bookmarks_bar = !self.settings.show_bookmarks_bar;
                 self.chrome.show_bookmarks_bar = self.settings.show_bookmarks_bar;
                 self.webview.set_chrome_height(self.chrome.total_height());
+                if let Ok(mut shared_s) = self.webview.shared.settings.write() {
+                    *shared_s = self.settings.clone();
+                }
                 if let Ok(bytes) = serde_json::to_vec(&self.settings) {
                     self.persist.enqueue(StoreKind::Settings, bytes);
                 }
@@ -483,12 +642,7 @@ impl AppState {
                 None
             }
             UiEvent::CancelAddressEdit => {
-                let cur = self
-                    .tabs
-                    .tabs
-                    .get(self.tabs.active)
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
+                let cur = self.active_tab_url().to_string();
                 self.chrome.cancel_address_edit(&cur);
                 self.dirty.mark_all();
                 None
@@ -510,7 +664,9 @@ impl AppState {
                     .map(|t| t.kind == TabKind::Private)
                     .unwrap_or(false);
                 self.tabs.navigate_active(&url);
+                self.set_active_tab_title_if_internal(&url);
                 self.chrome.address_text = url.clone();
+                self.request_favicon(&url);
                 if !is_private && (url.starts_with("https://") || url.starts_with("http://")) {
                     self.history.visits.push(Visit {
                         url: url.clone(),
@@ -531,6 +687,7 @@ impl AppState {
             }
             UiEvent::NewTab => {
                 self.tabs.open_tab("browso://home", TabKind::Normal);
+                self.set_active_tab_title_if_internal("browso://home");
                 self.chrome.editing_address = false;
                 self.chrome.address_text = "browso://home".to_string();
                 self.render_url_in_webview("browso://home");
@@ -540,24 +697,101 @@ impl AppState {
             UiEvent::SelectTab(idx) => {
                 if idx < self.tabs.tabs.len() {
                     self.tabs.active = idx;
+                    let tab_id = self.tabs.tabs[idx].id;
                     let url = self.tabs.tabs[idx].url.clone();
                     self.chrome.editing_address = false;
                     self.chrome.address_text = url.clone();
-                    self.render_url_in_webview(&url);
+                    // True multi-tab switch: swap ICoreWebView2Controller visibility without reloading.
+                    self.webview.activate_tab(tab_id, is_native_new_tab_url(&url));
                     self.dirty.mark_all();
                 }
                 None
             }
             UiEvent::CloseTab(idx) => {
                 if self.tabs.tabs.len() > 1 && idx < self.tabs.tabs.len() {
+                    let closed_id = self.tabs.tabs[idx].id;
                     self.tabs.tabs.remove(idx);
+                    self.webview.close_tab(closed_id);
                     if self.tabs.active >= self.tabs.tabs.len() {
                         self.tabs.active = self.tabs.tabs.len() - 1;
                     }
+                    let next_id = self.tabs.tabs[self.tabs.active].id;
                     let url = self.tabs.tabs[self.tabs.active].url.clone();
                     self.chrome.editing_address = false;
                     self.chrome.address_text = url.clone();
+                    self.webview.activate_tab(next_id, is_native_new_tab_url(&url));
+                    self.dirty.mark_all();
+                }
+                None
+            }
+            UiEvent::DuplicateTab(idx) => {
+                if let Some((url, kind)) = self.tabs.tabs.get(idx).map(|t| (t.url.clone(), t.kind)) {
+                    self.tabs.open_tab(&url, kind);
+                    self.set_active_tab_title_if_internal(&url);
+                    self.chrome.editing_address = false;
+                    self.chrome.address_text = url.clone();
+                    self.request_favicon(&url);
                     self.render_url_in_webview(&url);
+                    self.dirty.mark_all();
+                }
+                None
+            }
+            UiEvent::CloseOtherTabs(idx) => {
+                if idx < self.tabs.tabs.len() && self.tabs.tabs.len() > 1 {
+                    let keep_id = self.tabs.tabs[idx].id;
+                    let keep_url = self.tabs.tabs[idx].url.clone();
+                    let to_close: Vec<u64> = self
+                        .tabs
+                        .tabs
+                        .iter()
+                        .filter(|t| t.id != keep_id)
+                        .map(|t| t.id)
+                        .collect();
+                    for id in to_close {
+                        self.webview.close_tab(id);
+                    }
+                    self.tabs.tabs.retain(|t| t.id == keep_id);
+                    self.tabs.active = 0;
+                    self.chrome.editing_address = false;
+                    self.chrome.address_text = keep_url.clone();
+                    self.webview.activate_tab(keep_id, is_native_new_tab_url(&keep_url));
+                    self.dirty.mark_all();
+                }
+                None
+            }
+            UiEvent::MouseMove(x, y) => {
+                let mut changed = false;
+                let new_tab_hover = if y < self.chrome.total_height() {
+                    match self.chrome.hit_test(&self.tabs.tabs, x, y) {
+                        ChromeHit::Tab(i) | ChromeHit::CloseTab(i) => Some(i),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if self.chrome.hovered_tab != new_tab_hover {
+                    self.chrome.hovered_tab = new_tab_hover;
+                    changed = true;
+                }
+                let new_tile_hover = if is_native_new_tab_url(self.active_tab_url()) {
+                    match hit_test_new_tab(
+                        self.chrome.width,
+                        self.chrome.height,
+                        self.chrome.total_height(),
+                        x,
+                        y,
+                    ) {
+                        NewTabHit::Tile(i) => Some(i),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if self.chrome.hovered_tile != new_tile_hover {
+                    self.chrome.hovered_tile = new_tile_hover;
+                    changed = true;
+                }
+                if changed {
                     self.dirty.mark_all();
                 }
                 None
@@ -566,6 +800,7 @@ impl AppState {
                 self.window.width = w;
                 self.window.height = h;
                 self.chrome.width = w;
+                self.chrome.height = h;
                 self.webview.resize(w, h);
                 self.dirty.mark_all();
                 None
@@ -586,6 +821,41 @@ impl AppState {
                     "adblock",
                     format!("Loaded {} rules", self.adblock.rule_count()),
                 );
+                None
+            }
+            WorkerEvent::TabTitleUpdated { tab_id, title } => {
+                if let Some(tab) = self.tabs.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if !title.trim().is_empty() {
+                        tab.title = title;
+                        self.dirty.mark_all();
+                    }
+                }
+                None
+            }
+            WorkerEvent::TabUrlUpdated { tab_id, url } => {
+                if let Some(idx) = self.tabs.tabs.iter().position(|t| t.id == tab_id) {
+                    self.tabs.tabs[idx].url = url.clone();
+                    if idx == self.tabs.active && !self.chrome.editing_address {
+                        self.chrome.address_text = url.clone();
+                    }
+                    self.request_favicon(&url);
+                    self.dirty.mark_all();
+                }
+                None
+            }
+            WorkerEvent::FaviconLoaded { host, bytes } => {
+                self.favicons.insert_bytes(host, bytes);
+                self.dirty.mark_all();
+                None
+            }
+            WorkerEvent::OpenTabRequested { url } => {
+                self.tabs.open_tab(&url, TabKind::Normal);
+                self.set_active_tab_title_if_internal(&url);
+                self.chrome.editing_address = false;
+                self.chrome.address_text = url.clone();
+                self.request_favicon(&url);
+                self.render_url_in_webview(&url);
+                self.dirty.mark_all();
                 None
             }
             WorkerEvent::NavigateRequested { input } => {
@@ -737,8 +1007,11 @@ impl AppState {
                 self.settings.tab_sleep_sec = tab_sleep_sec;
                 self.settings.restore_tabs = restore_tabs;
 
-                // Apply live across WebView2 adblock, chrome layout, DownloadQueue, and TokenBucket
+                // Apply live across WebView2 adblock, shared settings, chrome layout, and DownloadQueue
                 self.webview.shared.adblock_enabled.store(adblock, Ordering::Release);
+                if let Ok(mut shared_s) = self.webview.shared.settings.write() {
+                    *shared_s = self.settings.clone();
+                }
                 self.chrome.show_bookmarks_bar = show_bookmarks_bar;
                 self.webview.set_chrome_height(self.chrome.total_height());
                 self.downloads.config.max_active = self.settings.dl_max_active as usize;
@@ -761,17 +1034,15 @@ impl AppState {
                         self.settings.dl_global_kbps,
                     ),
                 );
-                let active_url = self
-                    .tabs
-                    .tabs
-                    .get(self.tabs.active)
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
-                if active_url == "browso://settings" {
-                    let html = render_settings_html(&self.settings, true, &self.webview.shared.ipc_token);
-                    self.webview.navigate_to_string(&html);
-                } else if active_url == "browso://home" {
-                    self.render_url_in_webview("browso://home");
+                let active_url = self.active_tab_url().to_string();
+                if active_url == "browso://epub"
+                    || active_url == "browso://reader"
+                    || active_url == "browso://books"
+                {
+                    let epub_theme = epub_theme_for_settings(&self.settings);
+                    self.webview.execute_script(&format!(
+                        "document.documentElement.setAttribute('data-theme','{epub_theme}');"
+                    ));
                 }
                 self.dirty.mark_all();
                 None
@@ -784,7 +1055,11 @@ impl AppState {
                         self.bookmarks.items.push(Bookmark {
                             id: bm_id,
                             url: url.trim().to_string(),
-                            title: if title.trim().is_empty() { url.trim().to_string() } else { title.trim().to_string() },
+                            title: if title.trim().is_empty() {
+                                url.trim().to_string()
+                            } else {
+                                title.trim().to_string()
+                            },
                             folder: "Bookmarks".to_string(),
                             updated_at: now,
                             deleted: false,
@@ -839,7 +1114,9 @@ impl AppState {
             WorkerEvent::PasswordAction { action, id, origin, username, password } => {
                 match action.as_str() {
                     "add" => {
-                        if let Err(err) = upsert_password(&mut self.passwords, &origin, &username, &password) {
+                        if let Err(err) =
+                            upsert_password(&mut self.passwords, &origin, &username, &password)
+                        {
                             self.telemetry.record(0, "WARN", "vault", err);
                         }
                     }
@@ -857,25 +1134,48 @@ impl AppState {
             WorkerEvent::ExtensionAction { action, id, path } => {
                 match action.as_str() {
                     "install_cws" => {
-                        match install_from_chrome_web_store(&mut self.extensions, &self.profile_dir, path.trim()) {
+                        match install_from_chrome_web_store(
+                            &mut self.extensions,
+                            &self.profile_dir,
+                            path.trim(),
+                        ) {
                             Ok(rec) => {
-                                self.webview.load_browser_extension(std::path::Path::new(&rec.path));
-                                self.telemetry.record(0, "INFO", "ext", format!("Installed CRX3 extension {} ({})", rec.name, rec.id));
+                                self.webview
+                                    .load_browser_extension(std::path::Path::new(&rec.path));
+                                self.telemetry.record(
+                                    0,
+                                    "INFO",
+                                    "ext",
+                                    format!("Installed CRX3 extension {} ({})", rec.name, rec.id),
+                                );
                             }
                             Err(err) => self.telemetry.record(0, "WARN", "ext", err),
                         }
                     }
                     "install" => {
-                        match install_unpacked_extension(&mut self.extensions, std::path::Path::new(path.trim())) {
+                        match install_unpacked_extension(
+                            &mut self.extensions,
+                            std::path::Path::new(path.trim()),
+                        ) {
                             Ok(rec) => {
-                                self.webview.load_browser_extension(std::path::Path::new(&rec.path));
-                                self.telemetry.record(0, "INFO", "ext", format!("Installed extension {}", rec.name));
+                                self.webview
+                                    .load_browser_extension(std::path::Path::new(&rec.path));
+                                self.telemetry.record(
+                                    0,
+                                    "INFO",
+                                    "ext",
+                                    format!("Installed extension {}", rec.name),
+                                );
                             }
                             Err(err) => self.telemetry.record(0, "WARN", "ext", err),
                         }
                     }
-                    "toggle" => { let _ = toggle_extension(&mut self.extensions, &id); }
-                    "remove" => { let _ = remove_extension(&mut self.extensions, &id); }
+                    "toggle" => {
+                        let _ = toggle_extension(&mut self.extensions, &id);
+                    }
+                    "remove" => {
+                        let _ = remove_extension(&mut self.extensions, &id);
+                    }
                     _ => {}
                 }
                 if let Ok(bytes) = serde_json::to_vec(&self.extensions) {
@@ -892,7 +1192,12 @@ impl AppState {
                         if let Ok(bytes) = serde_json::to_vec(&self.bookmarks) {
                             self.persist.enqueue(StoreKind::Bookmarks, bytes);
                         }
-                        self.telemetry.record(0, "INFO", "import", format!("Imported {count} bookmarks from {browser}"));
+                        self.telemetry.record(
+                            0,
+                            "INFO",
+                            "import",
+                            format!("Imported {count} bookmarks from {browser}"),
+                        );
                     }
                     Err(err) => {
                         self.telemetry.record(0, "WARN", "import", err);
@@ -903,7 +1208,11 @@ impl AppState {
             }
             WorkerEvent::TriggerOAuthLogin => {
                 let pkce = generate_pkce_pair();
-                match build_google_auth_url(DEFAULT_GOOGLE_CLIENT_ID, "http://127.0.0.1:43110/callback", &pkce) {
+                match build_google_auth_url(
+                    DEFAULT_GOOGLE_CLIENT_ID,
+                    "http://127.0.0.1:43110/callback",
+                    &pkce,
+                ) {
                     Ok(auth_url) => {
                         let _ = self.dispatch_event(UiEvent::Navigate(auth_url));
                     }
@@ -914,7 +1223,11 @@ impl AppState {
                 None
             }
             WorkerEvent::TriggerSync => {
-                match sync_bookmarks_with_drive(self.oauth_session.as_ref(), &self.bookmarks.items, None) {
+                match sync_bookmarks_with_drive(
+                    self.oauth_session.as_ref(),
+                    &self.bookmarks.items,
+                    None,
+                ) {
                     Ok(summary) => {
                         self.bookmarks.items = summary.merged_bookmarks;
                         if let Ok(bytes) = serde_json::to_vec(&self.bookmarks) {
@@ -938,7 +1251,9 @@ impl AppState {
                             sha256: rel.sha256,
                         });
                     }
-                    Ok(None) => self.telemetry.record(0, "INFO", "update", "Browso is up to date"),
+                    Ok(None) => self
+                        .telemetry
+                        .record(0, "INFO", "update", "Browso is up to date"),
                     Err(err) => self.telemetry.record(0, "WARN", "update", err),
                 }
                 None
@@ -946,13 +1261,16 @@ impl AppState {
             WorkerEvent::TranslateRequest { text, target_lang, .. } => {
                 match translate_text(&text, &target_lang) {
                     Ok(translated) => self.last_translation = Some(translated),
-                    Err(err) => self.last_translation = Some(format!("Translation unavailable: {err}")),
+                    Err(err) => {
+                        self.last_translation = Some(format!("Translation unavailable: {err}"))
+                    }
                 }
                 self.render_url_in_webview("browso://translate");
                 None
             }
             WorkerEvent::TranslateResult { result, .. } => {
-                self.last_translation = Some(result.unwrap_or_else(|e| format!("Translation error: {e}")));
+                self.last_translation =
+                    Some(result.unwrap_or_else(|e| format!("Translation error: {e}")));
                 self.render_url_in_webview("browso://translate");
                 None
             }
@@ -961,5 +1279,100 @@ impl AppState {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use browso_runtime::persist::PersistWorker;
+    use browso_runtime::pool::{CoalescedWakeup, ComputePool, FnWakeup};
+    use std::time::Duration;
+
+    fn make_test_state() -> (AppState, PersistWorker) {
+        let dir = std::env::temp_dir().join(format!(
+            "browso_state_test_{}_{}",
+            std::process::id(),
+            unix_secs_now()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let (tx, _rx) = ComputePool::create_channel();
+        let wakeup = CoalescedWakeup::new(Arc::new(FnWakeup(|| {})));
+        let telemetry = Telemetry::new();
+        let shared = WebViewShared::new("nonce", true, telemetry.clone(), tx.clone(), wakeup.clone());
+        let persist = PersistWorker::start(dir.clone());
+        let mut tabs = TabManager::new();
+        tabs.open_tab("browso://home", TabKind::Normal);
+        let st = AppState::new(
+            dir,
+            WindowPlace::default(),
+            Settings::default(),
+            tabs,
+            FilterEngine::new(),
+            DownloadQueue::new(4),
+            DownloadManager::new(tx, wakeup),
+            persist.handle(),
+            telemetry,
+            WebViewHost::new(shared),
+        );
+        (st, persist)
+    }
+
+    #[test]
+    fn multi_tab_pool_and_epub_reader_and_live_themes_work() {
+        let (mut st, persist) = make_test_state();
+
+        // Tab 1 starts on native New Tab -> 0 WebView2 controllers spawned yet
+        let _ = st.dispatch_event(UiEvent::StartupComplete);
+        assert_eq!(st.tabs.tabs[0].title, "New Tab");
+        assert_eq!(st.webview.controller_count(), 0);
+
+        // Navigate Tab 1 to example.com -> spawns controller 1
+        let _ = st.dispatch_event(UiEvent::Navigate("https://example.com".into()));
+        assert_eq!(st.webview.controller_count(), 1);
+
+        // Open Tab 2 and navigate to EPUB Reader -> spawns controller 2
+        let _ = st.dispatch_event(UiEvent::NewTab);
+        let _ = st.dispatch_event(UiEvent::Navigate("browso://epub".into()));
+        assert_eq!(st.tabs.tabs.len(), 2);
+        assert_eq!(st.tabs.tabs[1].title, "EPUB Reader");
+        assert_eq!(st.webview.controller_count(), 2);
+
+        // Switching back to Tab 1 preserves both controllers
+        let _ = st.dispatch_event(UiEvent::SelectTab(0));
+        assert_eq!(st.tabs.active, 0);
+        assert_eq!(st.webview.controller_count(), 2);
+
+        // Closing Tab 2 disposes its controller cleanly
+        let _ = st.dispatch_event(UiEvent::CloseTab(1));
+        assert_eq!(st.tabs.tabs.len(), 1);
+        assert_eq!(st.webview.controller_count(), 1);
+
+        // Live 5-theme update updates settings & shared WebView2 settings immediately
+        let _ = st.handle_worker_event(WorkerEvent::SettingsUpdate {
+            adblock: true,
+            dl_max_active: 4,
+            dl_segments_per_file: 4,
+            dl_global_kbps: 0,
+            dl_segmentation_enabled: true,
+            download_dir: String::new(),
+            theme_accent: "emerald".into(),
+            color_mode: "nordic".into(),
+            search_engine: "google".into(),
+            show_bookmarks_bar: true,
+            tab_sleep_sec: 1800,
+            restore_tabs: true,
+        });
+        assert_eq!(st.settings.color_mode, "nordic");
+        assert_eq!(
+            st.webview.shared.settings.read().unwrap().color_mode,
+            "nordic"
+        );
+
+        let dir = st.profile_dir.clone();
+        drop(st);
+        persist.flush_and_shutdown(Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

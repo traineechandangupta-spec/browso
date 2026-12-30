@@ -107,6 +107,10 @@ pub enum WorkerEvent {
     TranslateRequest { req_id: u64, text: String, target_lang: String },
     ImportBrowserData { browser: String },
     OpenInternalPage(String),
+    TabTitleUpdated { tab_id: u64, title: String },
+    TabUrlUpdated { tab_id: u64, url: String },
+    FaviconLoaded { host: String, bytes: Vec<u8> },
+    OpenTabRequested { url: String },
 }
 
 struct PrioritizedJob {

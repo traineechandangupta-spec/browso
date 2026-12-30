@@ -1,9 +1,11 @@
 //! Native Win32/GDI+ double-buffered tab bar, navigation toolbar (Back/Forward/Reload/Home,
-//! editable address bar, live download indicator, action pills), and optional bookmarks bar.
+//! editable address bar, live download indicator, action pills), and optional bookmarks bar
+//! with real cached site favicons painted directly on tabs and bookmark pills.
 
 use browso_core::model::Settings;
 
 use crate::state::tabs::Tab;
+use crate::ui::favicon::FaviconCache;
 use crate::ui::theme::ThemePalette;
 
 /// Logical pixel heights of the native top chrome rows.
@@ -30,6 +32,7 @@ pub const DEFAULT_BOOKMARKS_BAR: &[BookmarkBarItem] = &[
     BookmarkBarItem { label: "YouTube", url: "https://www.youtube.com" },
     BookmarkBarItem { label: "GitHub", url: "https://github.com" },
     BookmarkBarItem { label: "Wikipedia", url: "https://www.wikipedia.org" },
+    BookmarkBarItem { label: "EPUB", url: "browso://epub" },
     BookmarkBarItem { label: "Downloads", url: "browso://downloads" },
     BookmarkBarItem { label: "Home", url: "browso://home" },
 ];
@@ -72,7 +75,9 @@ pub struct ChromeState {
     pub editing_address: bool,
     pub focused: bool,
     pub hovered_tab: Option<usize>,
+    pub hovered_tile: Option<usize>,
     pub width: i32,
+    pub height: i32,
     pub show_bookmarks_bar: bool,
     pub active_dl_pct: Option<u8>,
 }
@@ -200,7 +205,7 @@ impl ChromeState {
         if self.show_bookmarks_bar && y < total_h {
             let mut bx = 12;
             for (idx, _item) in DEFAULT_BOOKMARKS_BAR.iter().enumerate() {
-                let item_w = 88;
+                let item_w = 104;
                 let r = RectI {
                     left: bx,
                     top: CHROME_HEIGHT + 3,
@@ -220,7 +225,7 @@ impl ChromeState {
 pub fn compute_tab_width(window_width: i32, tab_count: usize) -> i32 {
     let available = (window_width - 56).max(160);
     let count = tab_count.max(1) as i32;
-    (available / count).clamp(96, 220)
+    (available / count).clamp(112, 224)
 }
 
 #[cfg(target_os = "windows")]
@@ -267,7 +272,7 @@ pub mod gdiplus_paint {
     }
 
     /// Double-buffered GDI+ + ClearType text paint of the top tab strip, navigation toolbar,
-    /// and optional bookmarks bar using the active `ThemePalette`.
+    /// and optional bookmarks bar with real cached favicons.
     pub fn paint_chrome(
         hdc: HDC,
         width: i32,
@@ -275,6 +280,7 @@ pub mod gdiplus_paint {
         active_idx: usize,
         chrome: &ChromeState,
         settings: &Settings,
+        favicons: &FaviconCache,
     ) {
         if width <= 0 {
             return;
@@ -287,22 +293,21 @@ pub mod gdiplus_paint {
             let bmp = CreateCompatibleBitmap(hdc, width, total_h);
             let old_bmp = SelectObject(mem_dc, bmp.into());
 
-            // 1. GDI+ anti-aliased surface fills
+            // 1. GDI+ anti-aliased surface fills + real favicon bitmaps
             let mut graphics: *mut GpGraphics = std::ptr::null_mut();
             if GdipCreateFromHDC(mem_dc, &mut graphics).0 == 0 && !graphics.is_null() {
                 let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
 
-                // Tab strip, toolbar, and optional bookmarks bar backgrounds
                 fill_argb(graphics, palette.strip_argb, 0, 0, width, TAB_BAR_HEIGHT);
                 fill_argb(graphics, palette.toolbar_argb, 0, TAB_BAR_HEIGHT, width, TOOLBAR_HEIGHT);
                 if chrome.show_bookmarks_bar {
                     fill_argb(graphics, palette.toolbar_argb, 0, CHROME_HEIGHT, width, BOOKMARKS_BAR_HEIGHT);
                 }
 
-                // Tabs with bottom accent underline on the active tab
+                // Tabs with real favicon (or accent indicator) + active bottom bar
                 let tab_w = compute_tab_width(width, tabs.len());
                 let mut x = 8;
-                for (i, _tab) in tabs.iter().enumerate() {
+                for (i, tab) in tabs.iter().enumerate() {
                     let color = if i == active_idx {
                         palette.tab_active_argb
                     } else if chrome.hovered_tab == Some(i) {
@@ -313,6 +318,11 @@ pub mod gdiplus_paint {
                     fill_argb(graphics, color, x, 6, tab_w, TAB_BAR_HEIGHT - 6);
                     if i == active_idx {
                         fill_argb(graphics, palette.accent.argb, x + 8, TAB_BAR_HEIGHT - 3, (tab_w - 16).max(8), 3);
+                    }
+                    let icon_x = x + 9;
+                    let icon_y = 14;
+                    if !favicons.draw_for_url(graphics, &tab.url, icon_x, icon_y, 16) {
+                        fill_argb(graphics, palette.accent.argb, icon_x + 2, icon_y + 2, 12, 12);
                     }
                     x += tab_w + 4;
                 }
@@ -346,12 +356,15 @@ pub mod gdiplus_paint {
                 fill_argb(graphics, palette.btn_bg_argb, dl_left + 164, btn_y, 70, btn_h);
                 fill_argb(graphics, palette.btn_bg_argb, dl_left + 240, btn_y, 80, btn_h);
 
-                // Optional Bookmarks bar items
+                // Optional Bookmarks bar items with real favicons
                 if chrome.show_bookmarks_bar {
                     let mut bx = 12;
-                    for _ in DEFAULT_BOOKMARKS_BAR {
-                        fill_argb(graphics, palette.tab_idle_argb, bx, CHROME_HEIGHT + 3, 88, BOOKMARKS_BAR_HEIGHT - 6);
-                        bx += 94;
+                    for item in DEFAULT_BOOKMARKS_BAR {
+                        fill_argb(graphics, palette.tab_idle_argb, bx, CHROME_HEIGHT + 3, 104, BOOKMARKS_BAR_HEIGHT - 6);
+                        if !favicons.draw_for_url(graphics, item.url, bx + 7, CHROME_HEIGHT + 7, 16) {
+                            fill_argb(graphics, palette.accent.argb, bx + 9, CHROME_HEIGHT + 9, 12, 12);
+                        }
+                        bx += 110;
                     }
                 }
 
@@ -376,7 +389,7 @@ pub mod gdiplus_paint {
             let tab_w = compute_tab_width(width, tabs.len());
             let mut x = 8;
             for tab in tabs {
-                draw_label(mem_dc, &tab.title, x + 10, 6, x + tab_w - 26, TAB_BAR_HEIGHT);
+                draw_label(mem_dc, &tab.title, x + 30, 6, x + tab_w - 26, TAB_BAR_HEIGHT);
                 draw_center(mem_dc, "x", x + tab_w - 22, 6, x + tab_w - 4, TAB_BAR_HEIGHT);
                 x += tab_w + 4;
             }
@@ -411,8 +424,8 @@ pub mod gdiplus_paint {
             if chrome.show_bookmarks_bar {
                 let mut bx = 12;
                 for item in DEFAULT_BOOKMARKS_BAR {
-                    draw_center(mem_dc, item.label, bx, CHROME_HEIGHT + 3, bx + 88, total_h - 3);
-                    bx += 94;
+                    draw_label(mem_dc, item.label, bx + 28, CHROME_HEIGHT + 3, bx + 100, total_h - 3);
+                    bx += 110;
                 }
             }
 
@@ -463,7 +476,9 @@ mod tests {
             editing_address: false,
             focused: true,
             hovered_tab: None,
+            hovered_tile: None,
             width: 1200,
+            height: 800,
             show_bookmarks_bar: true,
             active_dl_pct: Some(42),
         };

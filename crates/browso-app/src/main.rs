@@ -7,6 +7,7 @@ mod state;
 mod ui;
 
 use std::cell::RefCell;
+use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use crate::state::tabs::{TabKind, TabManager};
 use crate::state::AppState;
 
 const MAX_EVENTS_PER_SLICE: usize = 32;
+static EASYLIST_BUNDLE_ZIP: &[u8] = include_bytes!("../../../assets/filters/easylist_bundle.zip");
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchArgs {
@@ -77,6 +79,27 @@ fn load_minimal_startup_state(profile_dir: &Path) -> (WindowPlace, Settings, Dow
     (window, settings, DownloadQueue::from_persisted_state(dl_state))
 }
 
+/// Compiles the embedded baseline filter rules plus the bundled EasyList/EasyPrivacy
+/// host and popup domain lists (`assets/filters/easylist_bundle.zip`) on Lane 2.
+pub fn compile_embedded_adblock_engine() -> FilterEngine {
+    let mut engine = FilterEngine::from_rules(include_str!("../../../assets/filters/baseline.txt"));
+    if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(EASYLIST_BUNDLE_ZIP)) {
+        if let Ok(mut hosts_file) = archive.by_name("hosts.txt") {
+            let mut text = String::new();
+            if hosts_file.read_to_string(&mut text).is_ok() {
+                engine.add_hosts(&text);
+            }
+        }
+        if let Ok(mut popups_file) = archive.by_name("popups.txt") {
+            let mut text = String::new();
+            if popups_file.read_to_string(&mut text).is_ok() {
+                engine.add_popup_hosts(&text);
+            }
+        }
+    }
+    engine
+}
+
 fn drain_worker_events(
     rx: &Receiver<WorkerEvent>,
     wakeup: &CoalescedWakeup,
@@ -119,31 +142,53 @@ mod platform_win {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicIsize, Ordering};
 
-    use windows::core::{w, HSTRING};
+    use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT,
+        WPARAM,
     };
-    use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, ClientToScreen, EndPaint, InvalidateRect, PAINTSTRUCT,
+    };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
     };
     use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-        KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, ShowWindow,
-        TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, SIZE_MINIMIZED, SW_SHOW, WINDOW_EX_STYLE,
-        WM_ACTIVATE, WM_APP, WM_CHAR, WM_DESTROY, WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN,
-        WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        DispatchMessageW, GetClientRect, GetMessageW, KillTimer, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SetTimer, ShowWindow, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW,
+        CS_VREDRAW, MF_SEPARATOR, MF_STRING, MSG, SIZE_MINIMIZED, SW_SHOW, TPM_RETURNCMD,
+        TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_DESTROY, WM_DROPFILES,
+        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
+        WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     };
 
     use crate::ui::chrome::{gdiplus_paint, ChromeHit, DEFAULT_BOOKMARKS_BAR};
+    use crate::ui::scene::{
+        gdiplus_scene, hit_test_new_tab, is_native_new_tab_url, NewTabHit, SPEED_DIAL_TILES,
+    };
 
     pub const WM_APP_WORKER_DONE: u32 = WM_APP + 1;
     const TIMER_MAINT_ID: usize = 2;
     const TIMER_MAINT_MS: u32 = 60_000;
+
+    // Context menu command IDs
+    const CMD_NEW_TAB: usize = 1001;
+    const CMD_DUPLICATE_TAB: usize = 1002;
+    const CMD_CLOSE_TAB: usize = 1003;
+    const CMD_CLOSE_OTHER_TABS: usize = 1004;
+    const CMD_OPEN_EPUB: usize = 1005;
+    const CMD_OPEN_DOWNLOADS: usize = 1006;
+    const CMD_TOGGLE_BOOKMARKS: usize = 1007;
+    const CMD_OPEN_SETTINGS: usize = 1008;
+    const CMD_OPEN_DIAGNOSTICS: usize = 1009;
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -164,7 +209,9 @@ mod platform_win {
             let name = HSTRING::from(format!("Local\\BrowsoProfile_{clean}"));
             let h = unsafe { CreateMutexW(None, true, &name) }.ok()?;
             if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-                unsafe { let _ = CloseHandle(h); }
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
                 return None;
             }
             Some(Self(h))
@@ -207,6 +254,89 @@ mod platform_win {
         }
     }
 
+    unsafe fn show_native_context_menu(hwnd: HWND, x: i32, y: i32) {
+        let tab_idx = TL_STATE.with(|cell| {
+            let opt = cell.borrow();
+            let st_rc = opt.as_ref()?;
+            let st = st_rc.borrow();
+            if y < st.chrome.total_height() {
+                match st.chrome.hit_test(&st.tabs.tabs, x, y) {
+                    ChromeHit::Tab(i) | ChromeHit::CloseTab(i) => Some(i),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        });
+
+        let Ok(hmenu) = CreatePopupMenu() else {
+            return;
+        };
+
+        if tab_idx.is_some() {
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_NEW_TAB, w!("New Tab\tCtrl+T"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_DUPLICATE_TAB, w!("Duplicate Tab"));
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_CLOSE_TAB, w!("Close Tab\tCtrl+W"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_CLOSE_OTHER_TABS, w!("Close Other Tabs"));
+        } else {
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_NEW_TAB, w!("New Tab\tCtrl+T"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_OPEN_EPUB, w!("Open EPUB Reader\tCtrl+E"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_OPEN_DOWNLOADS, w!("Downloads\tCtrl+J"));
+            let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(
+                hmenu,
+                MF_STRING,
+                CMD_TOGGLE_BOOKMARKS,
+                w!("Toggle Bookmarks Bar\tCtrl+Shift+B"),
+            );
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_OPEN_SETTINGS, w!("Settings\tCtrl+,"));
+            let _ = AppendMenuW(hmenu, MF_STRING, CMD_OPEN_DIAGNOSTICS, w!("Diagnostics"));
+        }
+
+        let mut pt = POINT { x, y };
+        let _ = ClientToScreen(hwnd, &mut pt);
+        let cmd = TrackPopupMenuEx(
+            hmenu,
+            (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
+            pt.x,
+            pt.y,
+            hwnd,
+            None,
+        )
+        .0 as usize;
+        let _ = DestroyMenu(hmenu);
+
+        match cmd {
+            CMD_NEW_TAB => dispatch_ui_and_run_deferred(hwnd, UiEvent::NewTab),
+            CMD_DUPLICATE_TAB => {
+                if let Some(i) = tab_idx {
+                    dispatch_ui_and_run_deferred(hwnd, UiEvent::DuplicateTab(i));
+                }
+            }
+            CMD_CLOSE_TAB => {
+                if let Some(i) = tab_idx {
+                    dispatch_ui_and_run_deferred(hwnd, UiEvent::CloseTab(i));
+                }
+            }
+            CMD_CLOSE_OTHER_TABS => {
+                if let Some(i) = tab_idx {
+                    dispatch_ui_and_run_deferred(hwnd, UiEvent::CloseOtherTabs(i));
+                }
+            }
+            CMD_OPEN_EPUB => {
+                dispatch_ui_and_run_deferred(hwnd, UiEvent::Navigate("browso://epub".to_string()))
+            }
+            CMD_OPEN_DOWNLOADS => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenDownloads),
+            CMD_TOGGLE_BOOKMARKS => {
+                dispatch_ui_and_run_deferred(hwnd, UiEvent::ToggleBookmarksBar)
+            }
+            CMD_OPEN_SETTINGS => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenSettings),
+            CMD_OPEN_DIAGNOSTICS => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenDiagnostics),
+            _ => {}
+        }
+    }
+
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -214,22 +344,40 @@ mod platform_win {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rc = windows::Win32::Foundation::RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
+                let w_px = rc.right - rc.left;
+                let h_px = rc.bottom - rc.top;
                 TL_STATE.with(|cell| {
                     if let Some(st_rc) = cell.borrow().as_ref() {
-                        let st = st_rc.borrow();
+                        let mut st = st_rc.borrow_mut();
                         gdiplus_paint::paint_chrome(
                             hdc,
-                            rc.right - rc.left,
+                            w_px,
                             &st.tabs.tabs,
                             st.tabs.active,
                             &st.chrome,
                             &st.settings,
+                            &st.favicons,
                         );
+                        if is_native_new_tab_url(st.active_tab_url()) {
+                            gdiplus_scene::paint_new_tab_scene(
+                                hdc,
+                                w_px,
+                                h_px,
+                                st.chrome.total_height(),
+                                &st.settings,
+                                &st.favicons,
+                                st.chrome.hovered_tile,
+                                st.adblock.rule_count(),
+                                st.active_download_count(),
+                            );
+                        }
+                        st.dirty.clear();
                     }
                 });
                 let _ = EndPaint(hwnd, &ps);
@@ -246,44 +394,123 @@ mod platform_win {
                 }
                 LRESULT(0)
             }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let needs_repaint = TL_STATE.with(|cell| {
+                    let opt = cell.borrow();
+                    let Some(st_rc) = opt.as_ref() else {
+                        return false;
+                    };
+                    let mut st = st_rc.borrow_mut();
+                    let _ = st.dispatch_event(UiEvent::MouseMove(x, y));
+                    st.dirty.full_repaint
+                });
+                if needs_repaint {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONUP => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                show_native_context_menu(hwnd, x, y);
+                LRESULT(0)
+            }
             WM_LBUTTONDOWN => {
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let hit = TL_STATE.with(|cell| {
+                let (chrome_hit, scene_hit) = TL_STATE.with(|cell| {
                     let opt = cell.borrow();
-                    let st_rc = opt.as_ref()?;
+                    let Some(st_rc) = opt.as_ref() else {
+                        return (None, NewTabHit::None);
+                    };
                     let st = st_rc.borrow();
                     if y < st.chrome.total_height() {
-                        Some(st.chrome.hit_test(&st.tabs.tabs, x, y))
+                        (Some(st.chrome.hit_test(&st.tabs.tabs, x, y)), NewTabHit::None)
+                    } else if is_native_new_tab_url(st.active_tab_url()) {
+                        (
+                            None,
+                            hit_test_new_tab(
+                                st.chrome.width,
+                                st.chrome.height,
+                                st.chrome.total_height(),
+                                x,
+                                y,
+                            ),
+                        )
                     } else {
-                        None
+                        (None, NewTabHit::None)
                     }
                 });
-                match hit {
-                    Some(ChromeHit::Tab(i)) => dispatch_ui_and_run_deferred(hwnd, UiEvent::SelectTab(i)),
-                    Some(ChromeHit::CloseTab(i)) => dispatch_ui_and_run_deferred(hwnd, UiEvent::CloseTab(i)),
-                    Some(ChromeHit::NewTabButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::NewTab),
-                    Some(ChromeHit::BackButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::GoBack),
-                    Some(ChromeHit::ForwardButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::GoForward),
-                    Some(ChromeHit::ReloadButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::Reload),
-                    Some(ChromeHit::HomeButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenHome),
-                    Some(ChromeHit::AddressBar) => dispatch_ui_and_run_deferred(hwnd, UiEvent::FocusAddressBar),
-                    Some(ChromeHit::DownloadsButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenDownloads),
-                    Some(ChromeHit::OpenMediaButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::RequestOpenMedia),
-                    Some(ChromeHit::SettingsButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenSettings),
-                    Some(ChromeHit::DiagnosticsButton) => dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenDiagnostics),
+                match chrome_hit {
+                    Some(ChromeHit::Tab(i)) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::SelectTab(i))
+                    }
+                    Some(ChromeHit::CloseTab(i)) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::CloseTab(i))
+                    }
+                    Some(ChromeHit::NewTabButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::NewTab)
+                    }
+                    Some(ChromeHit::BackButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::GoBack)
+                    }
+                    Some(ChromeHit::ForwardButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::GoForward)
+                    }
+                    Some(ChromeHit::ReloadButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::Reload)
+                    }
+                    Some(ChromeHit::HomeButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenHome)
+                    }
+                    Some(ChromeHit::AddressBar) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::FocusAddressBar)
+                    }
+                    Some(ChromeHit::DownloadsButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenDownloads)
+                    }
+                    Some(ChromeHit::OpenMediaButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::RequestOpenMedia)
+                    }
+                    Some(ChromeHit::SettingsButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenSettings)
+                    }
+                    Some(ChromeHit::DiagnosticsButton) => {
+                        dispatch_ui_and_run_deferred(hwnd, UiEvent::OpenDiagnostics)
+                    }
                     Some(ChromeHit::Bookmark(i)) => {
                         if let Some(bm) = DEFAULT_BOOKMARKS_BAR.get(i) {
-                            dispatch_ui_and_run_deferred(hwnd, UiEvent::Navigate(bm.url.to_string()));
+                            dispatch_ui_and_run_deferred(
+                                hwnd,
+                                UiEvent::Navigate(bm.url.to_string()),
+                            );
                         }
                     }
-                    _ => {}
+                    _ => match scene_hit {
+                        NewTabHit::SearchBox => {
+                            dispatch_ui_and_run_deferred(hwnd, UiEvent::FocusAddressBar);
+                        }
+                        NewTabHit::Tile(i) => {
+                            if let Some(tile) = SPEED_DIAL_TILES.get(i) {
+                                dispatch_ui_and_run_deferred(
+                                    hwnd,
+                                    UiEvent::Navigate(tile.url.to_string()),
+                                );
+                            }
+                        }
+                        NewTabHit::None => {}
+                    },
                 }
                 LRESULT(0)
             }
             WM_CHAR => {
                 let editing = TL_STATE.with(|cell| {
-                    cell.borrow().as_ref().map(|s| s.borrow().chrome.editing_address).unwrap_or(false)
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| s.borrow().chrome.editing_address)
+                        .unwrap_or(false)
                 });
                 if editing {
                     if let Some(ch) = char::from_u32(wparam.0 as u32) {
@@ -306,6 +533,20 @@ mod platform_win {
                     dispatch_ui_and_run_deferred(hwnd, UiEvent::ToggleBookmarksBar);
                     return LRESULT(0);
                 }
+                if ctrl_down && wparam.0 == 'E' as usize {
+                    dispatch_ui_and_run_deferred(
+                        hwnd,
+                        UiEvent::Navigate("browso://epub".to_string()),
+                    );
+                    return LRESULT(0);
+                }
+                if ctrl_down && wparam.0 == 'W' as usize {
+                    let active_idx = TL_STATE.with(|cell| {
+                        cell.borrow().as_ref().map(|s| s.borrow().tabs.active).unwrap_or(0)
+                    });
+                    dispatch_ui_and_run_deferred(hwnd, UiEvent::CloseTab(active_idx));
+                    return LRESULT(0);
+                }
                 if ctrl_down && wparam.0 == 'O' as usize {
                     dispatch_ui_and_run_deferred(hwnd, UiEvent::RequestOpenMedia);
                     return LRESULT(0);
@@ -323,15 +564,24 @@ mod platform_win {
                     return LRESULT(0);
                 }
                 if ctrl_down && wparam.0 == 'H' as usize {
-                    dispatch_ui_and_run_deferred(hwnd, UiEvent::Navigate("browso://history".to_string()));
+                    dispatch_ui_and_run_deferred(
+                        hwnd,
+                        UiEvent::Navigate("browso://history".to_string()),
+                    );
                     return LRESULT(0);
                 }
                 if ctrl_down && shift_down && wparam.0 == 'O' as usize {
-                    dispatch_ui_and_run_deferred(hwnd, UiEvent::Navigate("browso://bookmarks".to_string()));
+                    dispatch_ui_and_run_deferred(
+                        hwnd,
+                        UiEvent::Navigate("browso://bookmarks".to_string()),
+                    );
                     return LRESULT(0);
                 }
                 let editing = TL_STATE.with(|cell| {
-                    cell.borrow().as_ref().map(|s| s.borrow().chrome.editing_address).unwrap_or(false)
+                    cell.borrow()
+                        .as_ref()
+                        .map(|s| s.borrow().chrome.editing_address)
+                        .unwrap_or(false)
                 });
                 if editing {
                     if wparam.0 == VK_RETURN.0 as usize {
@@ -432,6 +682,7 @@ mod platform_win {
         wakeup: CoalescedWakeup,
     ) {
         unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let _gdiplus = gdiplus_paint::GdiPlusToken::startup();
@@ -535,7 +786,7 @@ fn main() {
         #[cfg(target_os = "windows")]
         platform_win::post_worker_done_wakeup();
     })));
-    let pool = ComputePool::new(tx.clone(), wakeup.clone());
+    let pool = Arc::new(ComputePool::new(tx.clone(), wakeup.clone()));
     let persist = PersistWorker::start(profile_dir.clone());
 
     let mut tabs = TabManager::new();
@@ -569,25 +820,28 @@ fn main() {
         WebViewHost::new(shared),
     )));
 
-    // Hydrate bookmarks, history, notes, DPAPI vault, extensions, and OAuth session
-    if !args.private {
+    // Hydrate bookmarks, history, notes, DPAPI vault, extensions, OAuth session, and favicons
+    {
         let mut st = state.borrow_mut();
-        let dir = st.profile_dir.clone();
-        st.bookmarks = load_or_quarantine::<BookmarksState>(&dir.join("bookmarks.json"));
-        st.history = load_or_quarantine::<HistoryState>(&dir.join("history.json"));
-        st.notes = load_or_quarantine::<NotesState>(&dir.join("notes.json"));
-        st.passwords = load_or_quarantine::<PasswordsState>(&dir.join("passwords.json"));
-        st.extensions = load_or_quarantine::<ExtensionsState>(&dir.join("extensions.json"));
-        let sess = load_or_quarantine::<OAuthSession>(&dir.join("oauth_session.json"));
-        if !sess.email.is_empty() {
-            st.oauth_session = Some(sess);
+        st.set_compute_pool(Arc::clone(&pool));
+        if !args.private {
+            let dir = st.profile_dir.clone();
+            st.bookmarks = load_or_quarantine::<BookmarksState>(&dir.join("bookmarks.json"));
+            st.history = load_or_quarantine::<HistoryState>(&dir.join("history.json"));
+            st.notes = load_or_quarantine::<NotesState>(&dir.join("notes.json"));
+            st.passwords = load_or_quarantine::<PasswordsState>(&dir.join("passwords.json"));
+            st.extensions = load_or_quarantine::<ExtensionsState>(&dir.join("extensions.json"));
+            let sess = load_or_quarantine::<OAuthSession>(&dir.join("oauth_session.json"));
+            if !sess.email.is_empty() {
+                st.oauth_session = Some(sess);
+            }
+            st.restore_downloads_on_startup();
         }
-        st.restore_downloads_on_startup();
     }
 
-    // Off-thread EasyList compilation on Lane 2 immediately after shell boot
+    // Off-thread EasyList/EasyPrivacy bundle compilation on Lane 2 immediately after shell boot
     pool.spawn(JobPriority::Normal, |tx, wk| {
-        let engine = FilterEngine::from_rules(include_str!("../../../assets/filters/baseline.txt"));
+        let engine = compile_embedded_adblock_engine();
         let _ = tx.send(WorkerEvent::AdblockCompiled(Arc::new(engine)));
         wk.signal();
     });
@@ -598,7 +852,7 @@ fn main() {
     #[cfg(not(target_os = "windows"))]
     {
         telemetry.set_startup_to_shell_paint_ms(boot.elapsed().as_millis() as u64);
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(50));
         let (_, deferred) = drain_worker_events(&rx, &wakeup, &state);
         run_deferred_actions(deferred, &state);
     }
@@ -616,6 +870,7 @@ fn main() {
     persist.enqueue_immediate(StoreKind::Window, win_bytes);
     persist.enqueue_immediate(StoreKind::Settings, set_bytes);
     persist.enqueue_immediate(StoreKind::DownloadsQueue, dl_bytes);
+    drop(state);
     drop(pool);
     persist.flush_and_shutdown(Duration::from_millis(1500));
 }
@@ -630,5 +885,12 @@ mod tests {
         assert!(a.private);
         assert_eq!(a.profile.as_deref(), Some("dev"));
         assert_eq!(a.urls, vec!["https://example.com"]);
+    }
+
+    #[test]
+    fn compiles_embedded_easylist_and_popup_bundle() {
+        let eng = compile_embedded_adblock_engine();
+        assert!(eng.rule_count() > 50_000, "expected >50k EasyList domains, got {}", eng.rule_count());
+        assert!(eng.should_block("https://doubleclick.net/ad.js"));
     }
 }
