@@ -144,40 +144,55 @@ mod platform_win {
 
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT,
-        WPARAM,
+        CloseHandle, GetLastError, COLORREF, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT,
+        POINT, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, ClientToScreen, EndPaint, InvalidateRect, PAINTSTRUCT,
+        BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
+        InvalidateRect, SetBkColor, SetTextColor, HBRUSH, HDC, HFONT, PAINTSTRUCT,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
+    use windows::Win32::UI::Controls::{
+        InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
+    };
     use windows::Win32::UI::HiDpi::{
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+        GetKeyState, SetFocus, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
     };
     use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-        DispatchMessageW, GetClientRect, GetMessageW, KillTimer, PostMessageW, PostQuitMessage,
-        RegisterClassExW, SetTimer, ShowWindow, TrackPopupMenuEx, TranslateMessage, CS_HREDRAW,
-        CS_VREDRAW, MF_SEPARATOR, MF_STRING, MSG, SIZE_MINIMIZED, SW_SHOW, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_DESTROY, WM_DROPFILES,
-        WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SIZE,
-        WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
+        DestroyMenu, DispatchMessageW, GetClientRect, GetMessageW, GetWindowTextLengthW,
+        GetWindowTextW, KillTimer, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassExW,
+        SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TrackPopupMenuEx,
+        TranslateMessage, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_LEFT, GWLP_WNDPROC, HMENU,
+        MF_SEPARATOR, MF_STRING, MSG, SIZE_MINIMIZED, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CTLCOLOREDIT, WM_DESTROY,
+        WM_DROPFILES, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+        WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC,
+        WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
     };
 
-    use crate::ui::chrome::{gdiplus_paint, ChromeHit, DEFAULT_BOOKMARKS_BAR};
+    use crate::ui::chrome::{
+        address_edit_rect, argb_to_colorref, gdiplus_paint, ChromeHit, DEFAULT_BOOKMARKS_BAR,
+    };
     use crate::ui::scene::{
         gdiplus_scene, hit_test_new_tab, is_native_new_tab_url, NewTabHit, SPEED_DIAL_TILES,
     };
+    use crate::ui::theme::ThemePalette;
 
     pub const WM_APP_WORKER_DONE: u32 = WM_APP + 1;
     const TIMER_MAINT_ID: usize = 2;
     const TIMER_MAINT_MS: u32 = 60_000;
+
+    // Native Win32 EDIT control messages & ID
+    const EM_SETSEL: u32 = 0x00B1;
+    const EM_SETCUEBANNER: u32 = 0x1501;
+    const ID_ADDRESS_EDIT: isize = 2001;
 
     // Context menu command IDs
     const CMD_NEW_TAB: usize = 1001;
@@ -191,11 +206,15 @@ mod platform_win {
     const CMD_OPEN_DIAGNOSTICS: usize = 1009;
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    static ORIG_EDIT_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
     thread_local! {
         static TL_STATE: RefCell<Option<Rc<RefCell<AppState>>>> = const { RefCell::new(None) };
         static TL_RX: RefCell<Option<Receiver<WorkerEvent>>> = const { RefCell::new(None) };
         static TL_WAKEUP: RefCell<Option<CoalescedWakeup>> = const { RefCell::new(None) };
+        static TL_EDIT_HWND: RefCell<Option<HWND>> = const { RefCell::new(None) };
+        static TL_EDIT_FONT: RefCell<Option<HFONT>> = const { RefCell::new(None) };
+        static TL_EDIT_BRUSH: RefCell<Option<(u32, HBRUSH)>> = const { RefCell::new(None) };
     }
 
     pub struct ProfileMutex(HANDLE);
@@ -237,7 +256,247 @@ mod platform_win {
         }
     }
 
+    fn main_hwnd_opt() -> Option<HWND> {
+        let raw = MAIN_HWND.load(Ordering::Acquire);
+        if raw != 0 {
+            Some(HWND(raw as *mut core::ffi::c_void))
+        } else {
+            None
+        }
+    }
+
+    unsafe fn read_edit_text(edit_hwnd: HWND) -> String {
+        let len = GetWindowTextLengthW(edit_hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(edit_hwnd, &mut buf) as usize;
+        String::from_utf16_lossy(&buf[..copied])
+    }
+
+    unsafe fn sync_address_edit(main_hwnd: HWND) {
+        let Some(edit_hwnd) = TL_EDIT_HWND.with(|c| *c.borrow()) else {
+            return;
+        };
+        let (width, desired_text, editing) = TL_STATE.with(|cell| {
+            let opt = cell.borrow();
+            let Some(st_rc) = opt.as_ref() else {
+                return (0, String::new(), false);
+            };
+            let st = st_rc.borrow();
+            let display = if is_native_new_tab_url(&st.chrome.address_text) {
+                String::new()
+            } else {
+                st.chrome.address_text.clone()
+            };
+            (st.chrome.width, display, st.chrome.editing_address)
+        });
+        if width > 0 {
+            let rc = address_edit_rect(width);
+            let _ = MoveWindow(
+                edit_hwnd,
+                rc.left,
+                rc.top,
+                (rc.right - rc.left).max(40),
+                (rc.bottom - rc.top).max(18),
+                true,
+            );
+        }
+        if !editing {
+            let current = read_edit_text(edit_hwnd);
+            if current != desired_text {
+                let wide = HSTRING::from(desired_text);
+                let _ = SetWindowTextW(edit_hwnd, &wide);
+            }
+        }
+        let _ = InvalidateRect(Some(edit_hwnd), None, true);
+        let _ = InvalidateRect(Some(main_hwnd), None, false);
+    }
+
+    unsafe fn focus_address_edit() {
+        if let Some(edit_hwnd) = TL_EDIT_HWND.with(|c| *c.borrow()) {
+            let _ = SetFocus(Some(edit_hwnd));
+            let _ = SendMessageW(edit_hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+
+    unsafe extern "system" fn edit_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let call_orig = || -> LRESULT {
+            let orig = ORIG_EDIT_WNDPROC.load(Ordering::Acquire);
+            if orig != 0 {
+                let proc_fn: WNDPROC = std::mem::transmute(orig);
+                CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        };
+
+        match msg {
+            WM_SETFOCUS => {
+                TL_STATE.with(|cell| {
+                    if let Some(st_rc) = cell.borrow().as_ref() {
+                        st_rc.borrow_mut().chrome.editing_address = true;
+                    }
+                });
+                let res = call_orig();
+                let _ = PostMessageW(Some(hwnd), EM_SETSEL, WPARAM(0), LPARAM(-1));
+                if let Some(main_h) = main_hwnd_opt() {
+                    let _ = InvalidateRect(Some(main_h), None, false);
+                }
+                res
+            }
+            WM_KILLFOCUS => {
+                TL_STATE.with(|cell| {
+                    if let Some(st_rc) = cell.borrow().as_ref() {
+                        st_rc.borrow_mut().chrome.editing_address = false;
+                    }
+                });
+                let res = call_orig();
+                if let Some(main_h) = main_hwnd_opt() {
+                    let _ = InvalidateRect(Some(main_h), None, false);
+                }
+                res
+            }
+            WM_KEYDOWN => {
+                let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                if wparam.0 == VK_RETURN.0 as usize {
+                    let text = read_edit_text(hwnd);
+                    if let Some(main_h) = main_hwnd_opt() {
+                        let _ = SetFocus(Some(main_h));
+                        dispatch_ui_and_run_deferred(main_h, UiEvent::SubmitAddressText(text));
+                    }
+                    return LRESULT(0);
+                }
+                if wparam.0 == VK_ESCAPE.0 as usize {
+                    if let Some(main_h) = main_hwnd_opt() {
+                        let _ = SetFocus(Some(main_h));
+                        dispatch_ui_and_run_deferred(main_h, UiEvent::CancelAddressEdit);
+                    }
+                    return LRESULT(0);
+                }
+                if ctrl_down && wparam.0 == 'A' as usize {
+                    let _ = SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    return LRESULT(0);
+                }
+                if ctrl_down && wparam.0 == 'L' as usize {
+                    let _ = SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    return LRESULT(0);
+                }
+                // Forward global browser shortcuts (Ctrl+T/W/E/J/H/O/Comma/Shift+B) to main window
+                if ctrl_down
+                    && matches!(
+                        wparam.0,
+                        x if x == 'T' as usize
+                            || x == 'W' as usize
+                            || x == 'E' as usize
+                            || x == 'J' as usize
+                            || x == 'H' as usize
+                            || x == 'O' as usize
+                            || x == 'B' as usize
+                            || x == 0xBCusize
+                    )
+                {
+                    if let Some(main_h) = main_hwnd_opt() {
+                        let _ = PostMessageW(Some(main_h), WM_KEYDOWN, wparam, lparam);
+                    }
+                    return LRESULT(0);
+                }
+                // Native Ctrl+C, Ctrl+V, Ctrl+X, Ctrl+Z, Shift+Arrows, Home/End handled by EDIT
+                call_orig()
+            }
+            WM_CHAR => {
+                // Suppress single-line EDIT beep for Enter, Escape, and Ctrl+A
+                if matches!(wparam.0, 0x0D | 0x0A | 0x1B | 0x01) {
+                    return LRESULT(0);
+                }
+                call_orig()
+            }
+            _ => call_orig(),
+        }
+    }
+
+    unsafe fn create_address_edit_control(
+        parent: HWND,
+        hinst: windows::Win32::Foundation::HINSTANCE,
+        window_width: i32,
+    ) -> Option<HWND> {
+        let rc = address_edit_rect(window_width);
+        let style = WS_CHILD
+            | WS_VISIBLE
+            | WS_TABSTOP
+            | WINDOW_STYLE(ES_AUTOHSCROLL as u32 | ES_LEFT as u32);
+        let edit_hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("EDIT"),
+            w!(""),
+            style,
+            rc.left,
+            rc.top,
+            (rc.right - rc.left).max(40),
+            (rc.bottom - rc.top).max(18),
+            Some(parent),
+            Some(HMENU(ID_ADDRESS_EDIT as *mut core::ffi::c_void)),
+            Some(hinst),
+            None,
+        )
+        .ok()?;
+
+        // Apply crisp Segoe UI font
+        let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+        let font = CreateFontW(
+            -14,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            PCWSTR(font_name.as_ptr()),
+        );
+        if !font.is_invalid() {
+            let _ = SendMessageW(
+                edit_hwnd,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            TL_EDIT_FONT.with(|c| *c.borrow_mut() = Some(font));
+        }
+
+        // Set ComCtl32 v6 cue banner (shown even when focused until user types)
+        let cue: Vec<u16> = "Search or enter address (Ctrl+L)\0".encode_utf16().collect();
+        let _ = SendMessageW(
+            edit_hwnd,
+            EM_SETCUEBANNER,
+            Some(WPARAM(1)),
+            Some(LPARAM(cue.as_ptr() as isize)),
+        );
+
+        // Subclass for Enter, Escape, Ctrl+A, focus ring, and global shortcuts
+        let orig = SetWindowLongPtrW(
+            edit_hwnd,
+            GWLP_WNDPROC,
+            edit_wnd_proc as *const () as isize,
+        );
+        ORIG_EDIT_WNDPROC.store(orig, Ordering::Release);
+        TL_EDIT_HWND.with(|c| *c.borrow_mut() = Some(edit_hwnd));
+        Some(edit_hwnd)
+    }
+
     fn dispatch_ui_and_run_deferred(hwnd: HWND, ev: UiEvent) {
+        let wants_focus_edit = matches!(ev, UiEvent::FocusAddressBar);
         let deferred = TL_STATE.with(|cell| {
             let opt = cell.borrow();
             let st_rc = opt.as_ref()?;
@@ -250,7 +509,10 @@ mod platform_win {
             }
         }
         unsafe {
-            let _ = InvalidateRect(Some(hwnd), None, false);
+            if wants_focus_edit {
+                focus_address_edit();
+            }
+            sync_address_edit(hwnd);
         }
     }
 
@@ -345,6 +607,34 @@ mod platform_win {
     ) -> LRESULT {
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_CTLCOLOREDIT => {
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                let (bg_ref, fg_ref) = TL_STATE.with(|cell| {
+                    let opt = cell.borrow();
+                    if let Some(st_rc) = opt.as_ref() {
+                        let st = st_rc.borrow();
+                        let pal = ThemePalette::from_settings(&st.settings);
+                        (argb_to_colorref(pal.pill_bg_argb), pal.text_colorref)
+                    } else {
+                        (0x002B201B, 0x00ECE8E4)
+                    }
+                });
+                let _ = SetTextColor(hdc, COLORREF(fg_ref));
+                let _ = SetBkColor(hdc, COLORREF(bg_ref));
+                let brush = TL_EDIT_BRUSH.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    if let Some((cached_col, br)) = *guard {
+                        if cached_col == bg_ref {
+                            return br;
+                        }
+                        let _ = DeleteObject(br.into());
+                    }
+                    let br = CreateSolidBrush(COLORREF(bg_ref));
+                    *guard = Some((bg_ref, br));
+                    br
+                });
+                LRESULT(brush.0 as isize)
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
@@ -506,13 +796,16 @@ mod platform_win {
                 LRESULT(0)
             }
             WM_CHAR => {
-                let editing = TL_STATE.with(|cell| {
+                let (editing, native_active) = TL_STATE.with(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .map(|s| s.borrow().chrome.editing_address)
-                        .unwrap_or(false)
+                        .map(|s| {
+                            let st = s.borrow();
+                            (st.chrome.editing_address, st.chrome.native_edit_active)
+                        })
+                        .unwrap_or((false, false))
                 });
-                if editing {
+                if editing && !native_active {
                     if let Some(ch) = char::from_u32(wparam.0 as u32) {
                         if !ch.is_control() {
                             dispatch_ui_and_run_deferred(hwnd, UiEvent::AddressChar(ch));
@@ -577,13 +870,16 @@ mod platform_win {
                     );
                     return LRESULT(0);
                 }
-                let editing = TL_STATE.with(|cell| {
+                let (editing, native_active) = TL_STATE.with(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .map(|s| s.borrow().chrome.editing_address)
-                        .unwrap_or(false)
+                        .map(|s| {
+                            let st = s.borrow();
+                            (st.chrome.editing_address, st.chrome.native_edit_active)
+                        })
+                        .unwrap_or((false, false))
                 });
-                if editing {
+                if editing && !native_active {
                     if wparam.0 == VK_RETURN.0 as usize {
                         dispatch_ui_and_run_deferred(hwnd, UiEvent::SubmitAddressBar);
                         return LRESULT(0);
@@ -638,7 +934,7 @@ mod platform_win {
                 if let Some(st_rc) = TL_STATE.with(|c| c.borrow().clone()) {
                     run_deferred_actions(deferred, &st_rc);
                 }
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                sync_address_edit(hwnd);
                 LRESULT(0)
             }
             WM_TIMER => {
@@ -668,6 +964,18 @@ mod platform_win {
             }
             WM_DESTROY => {
                 let _ = KillTimer(Some(hwnd), TIMER_MAINT_ID);
+                TL_EDIT_HWND.with(|c| *c.borrow_mut() = None);
+                ORIG_EDIT_WNDPROC.store(0, Ordering::Release);
+                TL_EDIT_FONT.with(|c| {
+                    if let Some(f) = c.borrow_mut().take() {
+                        let _ = DeleteObject(f.into());
+                    }
+                });
+                TL_EDIT_BRUSH.with(|c| {
+                    if let Some((_, br)) = c.borrow_mut().take() {
+                        let _ = DeleteObject(br.into());
+                    }
+                });
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -683,6 +991,11 @@ mod platform_win {
     ) {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let icc = INITCOMMONCONTROLSEX {
+                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_STANDARD_CLASSES,
+            };
+            let _ = InitCommonControlsEx(&icc);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let _gdiplus = gdiplus_paint::GdiPlusToken::startup();
@@ -719,7 +1032,7 @@ mod platform_win {
                 WINDOW_EX_STYLE::default(),
                 class_name,
                 w!("Browso"),
-                WS_OVERLAPPEDWINDOW,
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                 x,
                 y,
                 w_px,
@@ -733,17 +1046,23 @@ mod platform_win {
 
             MAIN_HWND.store(hwnd.0 as isize, Ordering::Release);
             DragAcceptFiles(hwnd, true);
+
+            // Create native Win32 EDIT omnibox with selection, copy/paste, and ComCtl32 v6 cue banner
+            let native_edit_ok = create_address_edit_control(hwnd, hinst.into(), w_px).is_some();
+
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetTimer(Some(hwnd), TIMER_MAINT_ID, TIMER_MAINT_MS, None);
 
             // Record T+0ms -> shell window paint milestone, then attach WebView2 asynchronously
             {
                 let mut st = state.borrow_mut();
+                st.chrome.native_edit_active = native_edit_ok;
                 st.telemetry
                     .set_startup_to_shell_paint_ms(boot.elapsed().as_millis() as u64);
                 st.webview.attach_to_hwnd(hwnd, &profile_dir, w_px, h_px);
                 let _ = st.dispatch_event(UiEvent::StartupComplete);
             }
+            sync_address_edit(hwnd);
 
             // Blocking Win32 message loop (0% idle CPU when unfocused)
             let mut msg = MSG::default();
@@ -890,7 +1209,11 @@ mod tests {
     #[test]
     fn compiles_embedded_easylist_and_popup_bundle() {
         let eng = compile_embedded_adblock_engine();
-        assert!(eng.rule_count() > 50_000, "expected >50k EasyList domains, got {}", eng.rule_count());
+        assert!(
+            eng.rule_count() > 50_000,
+            "expected >50k EasyList domains, got {}",
+            eng.rule_count()
+        );
         assert!(eng.should_block("https://doubleclick.net/ad.js"));
     }
 }

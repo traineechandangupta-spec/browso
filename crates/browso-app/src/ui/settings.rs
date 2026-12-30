@@ -1,5 +1,5 @@
 //! Instant live-toggle `browso://settings` page with live search filter,
-//! 5 color modes (`Light`, `Sepia`, `Nordic`, `Dark`, `AMOLED`) + 7 accent themes,
+//! 5 color modes (`Light`, `Sepia`, `Nordic`, `Dark`, `Oled`) + 7 accent themes,
 //! General, Downloads, Privacy, Performance, and Shortcuts — zero "Save & Apply" button;
 //! every toggle, mode pill, swatch, and input persists immediately via `ipc_token`-gated IPC.
 
@@ -44,8 +44,8 @@ pub fn render_settings_html(settings: &Settings, saved_banner: bool, ipc_token: 
     }
 
     let mode_btn = |id: &str, label: &str| {
-        let normalized = if settings.color_mode.eq_ignore_ascii_case("oled") {
-            "amoled"
+        let normalized = if settings.color_mode.eq_ignore_ascii_case("amoled") {
+            "oled"
         } else {
             settings.color_mode.as_str()
         };
@@ -62,7 +62,7 @@ pub fn render_settings_html(settings: &Settings, saved_banner: bool, ipc_token: 
         mode_btn("sepia", "Sepia"),
         mode_btn("nordic", "Nordic"),
         mode_btn("dark", "Dark"),
-        mode_btn("amoled", "AMOLED"),
+        mode_btn("oled", "Oled"),
     );
 
     let se_opt = |id: &str, label: &str| {

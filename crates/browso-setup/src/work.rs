@@ -24,7 +24,9 @@ pub fn atomic_update_binary(install_dir: &Path, new_binary_bytes: &[u8]) -> io::
     }
     match fs::rename(&staged, &target) {
         Ok(()) => {
-            if had_prev { let _ = fs::remove_file(&backup); }
+            if had_prev {
+                let _ = fs::remove_file(&backup);
+            }
             Ok(())
         }
         Err(e) => {
@@ -37,11 +39,69 @@ pub fn atomic_update_binary(install_dir: &Path, new_binary_bytes: &[u8]) -> io::
     }
 }
 
+/// Copies the setup binary alongside `Browso.exe` for Add/Remove Programs uninstall,
+/// creates Desktop + Start Menu shortcuts, and registers the per-user Uninstall key.
+pub fn install_windows_integration(install_dir: &Path) {
+    if let Ok(self_exe) = std::env::current_exe() {
+        let uninstaller = install_dir.join("Browso-Setup.exe");
+        if self_exe != uninstaller {
+            let _ = fs::copy(&self_exe, &uninstaller);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let exe_path = install_dir.join("Browso.exe").to_string_lossy().replace('\'', "''");
+        let setup_path = install_dir.join("Browso-Setup.exe").to_string_lossy().replace('\'', "''");
+        let dir_str = install_dir.to_string_lossy().replace('\'', "''");
+
+        let ps = format!(
+            "$ws=New-Object -ComObject WScript.Shell;\
+             foreach($lnk in @(\"$env:USERPROFILE\\Desktop\\Browso.lnk\",\"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Browso.lnk\")){{\
+               $s=$ws.CreateShortcut($lnk);$s.TargetPath='{exe_path}';$s.WorkingDirectory='{dir_str}';$s.Description='Browso Browser';$s.Save()\
+             }};\
+             $k='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browso';\
+             New-Item -Path $k -Force|Out-Null;\
+             Set-ItemProperty -Path $k -Name DisplayName -Value 'Browso';\
+             Set-ItemProperty -Path $k -Name DisplayVersion -Value '1.0.0';\
+             Set-ItemProperty -Path $k -Name Publisher -Value 'Browso';\
+             Set-ItemProperty -Path $k -Name InstallLocation -Value '{dir_str}';\
+             Set-ItemProperty -Path $k -Name DisplayIcon -Value '{exe_path}';\
+             Set-ItemProperty -Path $k -Name UninstallString -Value '\"{setup_path}\" --uninstall --silent';"
+        );
+
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+}
+
 pub fn uninstall(install_dir: &Path) -> io::Result<()> {
     let target = install_dir.join("Browso.exe");
     if target.exists() {
         fs::remove_file(target)?;
     }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = "Remove-Item \"$env:USERPROFILE\\Desktop\\Browso.lnk\" -ErrorAction SilentlyContinue;\
+                  Remove-Item \"$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Browso.lnk\" -ErrorAction SilentlyContinue;\
+                  Remove-Item 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Browso' -Recurse -Force -ErrorAction SilentlyContinue;";
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
     Ok(())
 }
 

@@ -29,7 +29,7 @@ try {
         throw "Release binary not found at $Exe"
     }
 
-    $Modes = @("light", "sepia", "nordic", "dark", "amoled")
+    $Modes = @("light", "sepia", "nordic", "dark", "oled")
     $TestRoot = Join-Path $env:TEMP ("browso_e2e_" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     New-Item -ItemType Directory -Path $TestRoot -Force | Out-Null
 

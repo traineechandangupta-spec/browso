@@ -131,10 +131,11 @@ pub mod gdiplus_scene {
         DT_SINGLELINE, DT_VCENTER, HDC, SRCCOPY, TRANSPARENT,
     };
     use windows::Win32::Graphics::GdiPlus::{
-        GdipCreateFromHDC, GdipCreateLineBrushFromRectI, GdipCreateSolidFill, GdipDeleteBrush,
-        GdipDeleteGraphics, GdipFillRectangleI, GdipSetSmoothingMode, GpBrush, GpGraphics,
-        GpLineGradient, GpRect, GpSolidFill, LinearGradientModeVertical, SmoothingModeAntiAlias,
-        WrapModeTileFlipXY,
+        FillModeAlternate, GdipAddPathArcI, GdipClosePathFigure, GdipCreateFromHDC,
+        GdipCreateLineBrushFromRectI, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush,
+        GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipFillRectangleI, GdipSetSmoothingMode,
+        GpBrush, GpGraphics, GpLineGradient, GpPath, GpRect, GpSolidFill,
+        LinearGradientModeVertical, SmoothingModeAntiAlias, WrapModeTileFlipXY,
     };
 
     #[allow(clippy::too_many_arguments)]
@@ -198,9 +199,8 @@ pub mod gdiplus_scene {
                 let s_top = sr.top - top_offset;
                 let s_w = sr.right - sr.left;
                 let s_h = sr.bottom - sr.top;
-                fill_argb(graphics, palette.border_argb, sr.left - 1, s_top - 1, s_w + 2, s_h + 2);
-                fill_argb(graphics, palette.pill_bg_argb, sr.left, s_top, s_w, s_h);
-                fill_argb(graphics, palette.accent.argb, sr.left, s_top, 4, s_h);
+                fill_round_rect(graphics, palette.border_argb, sr.left - 1, s_top - 1, s_w + 2, s_h + 2, 23);
+                fill_round_rect(graphics, palette.pill_bg_argb, sr.left, s_top, s_w, s_h, 22);
 
                 // 4. Speed-dial tiles with real favicons
                 for (idx, (tile, rect)) in SPEED_DIAL_TILES.iter().zip(layout.tile_rects.iter()).enumerate() {
@@ -217,14 +217,14 @@ pub mod gdiplus_scene {
                     } else {
                         palette.border_argb
                     };
-                    fill_argb(graphics, border, rect.left - 1, ty - 1, tw + 2, th + 2);
-                    fill_argb(graphics, bg, rect.left, ty, tw, th);
+                    fill_round_rect(graphics, border, rect.left - 1, ty - 1, tw + 2, th + 2, 15);
+                    fill_round_rect(graphics, bg, rect.left, ty, tw, th, 14);
 
                     let icon_size = 28;
                     let ix = rect.left + (tw - icon_size) / 2;
                     let iy = ty + 16;
                     if !favicons.draw_for_url(graphics, tile.url, ix, iy, icon_size) {
-                        fill_argb(graphics, tile.badge_argb, ix, iy, icon_size, icon_size);
+                        fill_round_rect(graphics, tile.badge_argb, ix, iy, icon_size, icon_size, 8);
                     }
                 }
 
@@ -308,6 +308,39 @@ pub mod gdiplus_scene {
             let _ = GdipFillRectangleI(g, brush as *mut GpBrush, x, y, w, h);
             let _ = GdipDeleteBrush(brush as *mut GpBrush);
         }
+    }
+
+    unsafe fn fill_round_rect(
+        g: *mut GpGraphics,
+        argb: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = radius.min(w / 2).min(h / 2).max(1);
+        let d = r * 2;
+        let mut path: *mut GpPath = std::ptr::null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path).0 != 0 || path.is_null() {
+            fill_argb(g, argb, x, y, w, h);
+            return;
+        }
+        let _ = GdipAddPathArcI(path, x, y, d, d, 180.0, 90.0);
+        let _ = GdipAddPathArcI(path, x + w - d, y, d, d, 270.0, 90.0);
+        let _ = GdipAddPathArcI(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+        let _ = GdipAddPathArcI(path, x, y + h - d, d, d, 90.0, 90.0);
+        let _ = GdipClosePathFigure(path);
+
+        let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+        if GdipCreateSolidFill(argb, &mut brush).0 == 0 && !brush.is_null() {
+            let _ = GdipFillPath(g, brush as *mut GpBrush, path);
+            let _ = GdipDeleteBrush(brush as *mut GpBrush);
+        }
+        let _ = GdipDeletePath(path);
     }
 
     unsafe fn draw_left(hdc: HDC, text: &str, left: i32, top: i32, right: i32, bottom: i32) {

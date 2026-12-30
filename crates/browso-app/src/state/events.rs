@@ -24,6 +24,7 @@ pub enum UiEvent {
     AddressChar(char),
     AddressBackspace,
     SubmitAddressBar,
+    SubmitAddressText(String),
     CancelAddressEdit,
     Navigate(String),
     NewTab,

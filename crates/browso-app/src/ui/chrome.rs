@@ -80,6 +80,7 @@ pub struct ChromeState {
     pub height: i32,
     pub show_bookmarks_bar: bool,
     pub active_dl_pct: Option<u8>,
+    pub native_edit_active: bool,
 }
 
 impl ChromeState {
@@ -228,6 +229,39 @@ pub fn compute_tab_width(window_width: i32, tab_count: usize) -> i32 {
     (available / count).clamp(112, 224)
 }
 
+/// Returns the outer GDI+ pill rectangle for the toolbar address bar.
+pub fn address_bar_rect(window_width: i32) -> RectI {
+    let dl_left = (window_width - 332).max(240);
+    let btn_top = TAB_BAR_HEIGHT + 6;
+    let btn_bot = CHROME_HEIGHT - 6;
+    RectI {
+        left: 148,
+        top: btn_top,
+        right: (dl_left - 10).max(160),
+        bottom: btn_bot,
+    }
+}
+
+/// Returns the inset client rectangle for the native Win32 `EDIT` omnibox control,
+/// leaving space on the left for the HTTPS security indicator badge.
+pub fn address_edit_rect(window_width: i32) -> RectI {
+    let pill = address_bar_rect(window_width);
+    RectI {
+        left: pill.left + 26,
+        top: pill.top + 6,
+        right: (pill.right - 8).max(pill.left + 40),
+        bottom: (pill.bottom - 5).max(pill.top + 18),
+    }
+}
+
+/// Converts a GDI+ `0xAARRGGBB` color into a Win32 GDI `COLORREF` (`0x00BBGGRR`).
+pub const fn argb_to_colorref(argb: u32) -> u32 {
+    let r = (argb >> 16) & 0xFF;
+    let g = (argb >> 8) & 0xFF;
+    let b = argb & 0xFF;
+    (b << 16) | (g << 8) | r
+}
+
 #[cfg(target_os = "windows")]
 pub mod gdiplus_paint {
     use super::*;
@@ -239,9 +273,11 @@ pub mod gdiplus_paint {
         DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC, SRCCOPY, TRANSPARENT,
     };
     use windows::Win32::Graphics::GdiPlus::{
-        GdipCreateFromHDC, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
-        GdipFillRectangleI, GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup,
-        GdiplusStartupInput, GpBrush, GpGraphics, GpSolidFill, SmoothingModeAntiAlias,
+        FillModeAlternate, GdipAddPathArcI, GdipClosePathFigure, GdipCreateFromHDC,
+        GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
+        GdipDeletePath, GdipFillPath, GdipFillRectangleI, GdipSetSmoothingMode, GdiplusShutdown,
+        GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill,
+        SmoothingModeAntiAlias,
     };
 
     /// RAII guard for process-wide GDI+ initialization.
@@ -315,9 +351,9 @@ pub mod gdiplus_paint {
                     } else {
                         palette.tab_idle_argb
                     };
-                    fill_argb(graphics, color, x, 6, tab_w, TAB_BAR_HEIGHT - 6);
+                    fill_round_rect(graphics, color, x, 6, tab_w, TAB_BAR_HEIGHT - 6, 8);
                     if i == active_idx {
-                        fill_argb(graphics, palette.accent.argb, x + 8, TAB_BAR_HEIGHT - 3, (tab_w - 16).max(8), 3);
+                        fill_round_rect(graphics, palette.accent.argb, x + 10, TAB_BAR_HEIGHT - 3, (tab_w - 20).max(8), 3, 2);
                     }
                     let icon_x = x + 9;
                     let icon_y = 14;
@@ -328,22 +364,31 @@ pub mod gdiplus_paint {
                 }
 
                 // New-tab "+" pill
-                fill_argb(graphics, palette.btn_bg_argb, x + 2, 8, 28, TAB_BAR_HEIGHT - 12);
+                fill_round_rect(graphics, palette.btn_bg_argb, x + 2, 8, 28, TAB_BAR_HEIGHT - 12, 8);
 
                 // Navigation buttons: Back, Forward, Reload, Home
                 let btn_y = TAB_BAR_HEIGHT + 6;
                 let btn_h = TOOLBAR_HEIGHT - 12;
                 for bx in [8, 42, 76, 110] {
-                    fill_argb(graphics, palette.btn_bg_argb, bx, btn_y, 30, btn_h);
+                    fill_round_rect(graphics, palette.btn_bg_argb, bx, btn_y, 30, btn_h, 8);
                 }
 
-                // Address bar pill (accent border when editing)
+                // Address bar pill (accent focus ring when native EDIT is focused)
                 let dl_left = (width - 332).max(240);
                 let addr_w = (dl_left - 158).max(80);
                 if chrome.editing_address {
-                    fill_argb(graphics, palette.accent.argb, 146, btn_y - 1, addr_w + 4, btn_h + 2);
+                    fill_round_rect(graphics, palette.accent.argb, 146, btn_y - 1, addr_w + 4, btn_h + 2, 14);
                 }
-                fill_argb(graphics, palette.pill_bg_argb, 148, btn_y, addr_w, btn_h);
+                fill_round_rect(graphics, palette.pill_bg_argb, 148, btn_y, addr_w, btn_h, 13);
+                // Security/scheme indicator badge on left of omnibox pill
+                let badge_argb = if chrome.address_text.starts_with("https://") {
+                    0xFF10B981
+                } else if chrome.address_text.starts_with("browso://") {
+                    palette.accent.argb
+                } else {
+                    0xFF94A3B8
+                };
+                fill_round_rect(graphics, badge_argb, 156, btn_y + 10, 10, 10, 5);
 
                 // Right action buttons: DL (accented when active), Media, Set, Diag
                 let dl_color = if chrome.active_dl_pct.is_some() {
@@ -351,16 +396,16 @@ pub mod gdiplus_paint {
                 } else {
                     palette.btn_bg_argb
                 };
-                fill_argb(graphics, dl_color, dl_left, btn_y, 74, btn_h);
-                fill_argb(graphics, palette.btn_bg_argb, dl_left + 80, btn_y, 78, btn_h);
-                fill_argb(graphics, palette.btn_bg_argb, dl_left + 164, btn_y, 70, btn_h);
-                fill_argb(graphics, palette.btn_bg_argb, dl_left + 240, btn_y, 80, btn_h);
+                fill_round_rect(graphics, dl_color, dl_left, btn_y, 74, btn_h, 9);
+                fill_round_rect(graphics, palette.btn_bg_argb, dl_left + 80, btn_y, 78, btn_h, 9);
+                fill_round_rect(graphics, palette.btn_bg_argb, dl_left + 164, btn_y, 70, btn_h, 9);
+                fill_round_rect(graphics, palette.btn_bg_argb, dl_left + 240, btn_y, 80, btn_h, 9);
 
                 // Optional Bookmarks bar items with real favicons
                 if chrome.show_bookmarks_bar {
                     let mut bx = 12;
                     for item in DEFAULT_BOOKMARKS_BAR {
-                        fill_argb(graphics, palette.tab_idle_argb, bx, CHROME_HEIGHT + 3, 104, BOOKMARKS_BAR_HEIGHT - 6);
+                        fill_round_rect(graphics, palette.tab_idle_argb, bx, CHROME_HEIGHT + 3, 104, BOOKMARKS_BAR_HEIGHT - 6, 8);
                         if !favicons.draw_for_url(graphics, item.url, bx + 7, CHROME_HEIGHT + 7, 16) {
                             fill_argb(graphics, palette.accent.argb, bx + 9, CHROME_HEIGHT + 9, 12, 12);
                         }
@@ -403,14 +448,16 @@ pub mod gdiplus_paint {
             draw_center(mem_dc, "H", 110, btn_top, 140, btn_bot);
 
             let dl_left = (width - 332).max(240);
-            let addr_display = if chrome.editing_address {
-                format!("{}|", chrome.address_text)
-            } else if chrome.address_text.is_empty() {
-                "Search or enter address (Ctrl+L)".to_string()
-            } else {
-                chrome.address_text.clone()
-            };
-            draw_label(mem_dc, &addr_display, 158, btn_top, dl_left - 18, btn_bot);
+            if !chrome.native_edit_active {
+                let addr_display = if chrome.editing_address {
+                    format!("{}|", chrome.address_text)
+                } else if chrome.address_text.is_empty() {
+                    "Search or enter address (Ctrl+L)".to_string()
+                } else {
+                    chrome.address_text.clone()
+                };
+                draw_label(mem_dc, &addr_display, 174, btn_top, dl_left - 18, btn_bot);
+            }
 
             let dl_label = match chrome.active_dl_pct {
                 Some(pct) => format!("DL {pct}%"),
@@ -448,6 +495,39 @@ pub mod gdiplus_paint {
         }
     }
 
+    unsafe fn fill_round_rect(
+        g: *mut GpGraphics,
+        argb: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius: i32,
+    ) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let r = radius.min(w / 2).min(h / 2).max(1);
+        let d = r * 2;
+        let mut path: *mut GpPath = std::ptr::null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path).0 != 0 || path.is_null() {
+            fill_argb(g, argb, x, y, w, h);
+            return;
+        }
+        let _ = GdipAddPathArcI(path, x, y, d, d, 180.0, 90.0);
+        let _ = GdipAddPathArcI(path, x + w - d, y, d, d, 270.0, 90.0);
+        let _ = GdipAddPathArcI(path, x + w - d, y + h - d, d, d, 0.0, 90.0);
+        let _ = GdipAddPathArcI(path, x, y + h - d, d, d, 90.0, 90.0);
+        let _ = GdipClosePathFigure(path);
+
+        let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+        if GdipCreateSolidFill(argb, &mut brush).0 == 0 && !brush.is_null() {
+            let _ = GdipFillPath(g, brush as *mut GpBrush, path);
+            let _ = GdipDeleteBrush(brush as *mut GpBrush);
+        }
+        let _ = GdipDeletePath(path);
+    }
+
     unsafe fn draw_label(hdc: HDC, text: &str, left: i32, top: i32, right: i32, bottom: i32) {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         let mut rc = RECT { left, top, right, bottom };
@@ -481,6 +561,7 @@ mod tests {
             height: 800,
             show_bookmarks_bar: true,
             active_dl_pct: Some(42),
+            native_edit_active: false,
         };
         assert_eq!(chrome.hit_test(&tabs, 20, TAB_BAR_HEIGHT + 16), ChromeHit::BackButton);
         assert_eq!(chrome.hit_test(&tabs, 55, TAB_BAR_HEIGHT + 16), ChromeHit::ForwardButton);
@@ -494,5 +575,11 @@ mod tests {
         chrome.push_address_char('i');
         chrome.backspace_address();
         assert_eq!(chrome.address_text, "h");
+
+        let pill = address_bar_rect(1200);
+        let edit = address_edit_rect(1200);
+        assert!(edit.left > pill.left && edit.right < pill.right);
+        assert!(edit.top > pill.top && edit.bottom < pill.bottom);
+        assert_eq!(argb_to_colorref(0xFF112233), 0x00332211);
     }
 }

@@ -655,6 +655,15 @@ impl AppState {
                 );
                 self.dispatch_event(UiEvent::Navigate(resolved))
             }
+            UiEvent::SubmitAddressText(text) => {
+                self.chrome.editing_address = false;
+                self.chrome.address_text = text;
+                let resolved = resolve_address_input(
+                    &self.chrome.address_text,
+                    &self.settings.search_engine,
+                );
+                self.dispatch_event(UiEvent::Navigate(resolved))
+            }
             UiEvent::Navigate(url) => {
                 self.chrome.editing_address = false;
                 let is_private = self
