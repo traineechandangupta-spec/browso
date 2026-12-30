@@ -330,7 +330,7 @@ mod platform_win {
         let call_orig = || -> LRESULT {
             let orig = ORIG_EDIT_WNDPROC.load(Ordering::Acquire);
             if orig != 0 {
-                let proc_fn: WNDPROC = std::mem::transmute(orig);
+                let proc_fn: WNDPROC = std::mem::transmute::<isize, WNDPROC>(orig);
                 CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam)
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)

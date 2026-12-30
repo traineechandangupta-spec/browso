@@ -12,7 +12,6 @@ fn main() {
         if let Ok(bytes) = std::fs::read(&release_exe) {
             if !bytes.is_empty() {
                 let _ = std::fs::write(&embedded_out, &bytes);
-                println!("cargo:rustc-cfg=has_embedded_browso");
             }
         }
     }

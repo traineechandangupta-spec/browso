@@ -871,6 +871,14 @@ impl AppState {
                 let resolved = resolve_address_input(&input, &self.settings.search_engine);
                 self.dispatch_event(UiEvent::Navigate(resolved))
             }
+            WorkerEvent::OpenInternalPage(page) => {
+                let target = if page.starts_with("browso://") {
+                    page
+                } else {
+                    format!("browso://{page}")
+                };
+                self.dispatch_event(UiEvent::Navigate(target))
+            }
             WorkerEvent::DownloadRequested { url, suggested_filename, private } => {
                 match self.download_mgr.start_download(
                     &mut self.downloads,

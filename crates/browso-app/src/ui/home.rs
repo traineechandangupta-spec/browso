@@ -21,6 +21,7 @@ pub const DEFAULT_SPEED_DIAL: &[SpeedDialItem] = &[
     SpeedDialItem { label: "Settings", badge: "SET", color: "#8b5cf6", url: "browso://settings" },
 ];
 
+#[allow(dead_code)]
 pub fn render_home_html(settings: &Settings, active_downloads: usize, ipc_token: &str) -> String {
     let palette = ThemePalette::from_settings(settings);
     let css_vars = palette.css_vars();
