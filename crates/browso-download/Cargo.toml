@@ -1,0 +1,22 @@
+[package]
+name = "browso-download"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "IDM-style segmented HTTP/HTTPS range download engine, queue state machine, and unencrypted HLS VOD parser."
+
+[dependencies]
+browso-core.workspace = true
+browso-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }

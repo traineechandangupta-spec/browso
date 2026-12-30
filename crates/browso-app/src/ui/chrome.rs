@@ -1,0 +1,483 @@
+//! Native Win32/GDI+ double-buffered tab bar, navigation toolbar (Back/Forward/Reload/Home,
+//! editable address bar, live download indicator, action pills), and optional bookmarks bar.
+
+use browso_core::model::Settings;
+
+use crate::state::tabs::Tab;
+use crate::ui::theme::ThemePalette;
+
+/// Logical pixel heights of the native top chrome rows.
+pub const TAB_BAR_HEIGHT: i32 = 38;
+pub const TOOLBAR_HEIGHT: i32 = 42;
+pub const BOOKMARKS_BAR_HEIGHT: i32 = 30;
+pub const CHROME_HEIGHT: i32 = TAB_BAR_HEIGHT + TOOLBAR_HEIGHT;
+
+pub const fn chrome_height(show_bookmarks_bar: bool) -> i32 {
+    if show_bookmarks_bar {
+        TAB_BAR_HEIGHT + TOOLBAR_HEIGHT + BOOKMARKS_BAR_HEIGHT
+    } else {
+        CHROME_HEIGHT
+    }
+}
+
+pub struct BookmarkBarItem {
+    pub label: &'static str,
+    pub url: &'static str,
+}
+
+pub const DEFAULT_BOOKMARKS_BAR: &[BookmarkBarItem] = &[
+    BookmarkBarItem { label: "Google", url: "https://www.google.com" },
+    BookmarkBarItem { label: "YouTube", url: "https://www.youtube.com" },
+    BookmarkBarItem { label: "GitHub", url: "https://github.com" },
+    BookmarkBarItem { label: "Wikipedia", url: "https://www.wikipedia.org" },
+    BookmarkBarItem { label: "Downloads", url: "browso://downloads" },
+    BookmarkBarItem { label: "Home", url: "browso://home" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeHit {
+    None,
+    Tab(usize),
+    CloseTab(usize),
+    NewTabButton,
+    BackButton,
+    ForwardButton,
+    ReloadButton,
+    HomeButton,
+    AddressBar,
+    DownloadsButton,
+    OpenMediaButton,
+    SettingsButton,
+    DiagnosticsButton,
+    Bookmark(usize),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RectI {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl RectI {
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ChromeState {
+    pub address_text: String,
+    pub editing_address: bool,
+    pub focused: bool,
+    pub hovered_tab: Option<usize>,
+    pub width: i32,
+    pub show_bookmarks_bar: bool,
+    pub active_dl_pct: Option<u8>,
+}
+
+impl ChromeState {
+    pub fn total_height(&self) -> i32 {
+        chrome_height(self.show_bookmarks_bar)
+    }
+
+    pub fn begin_address_edit(&mut self) {
+        self.editing_address = true;
+    }
+
+    pub fn push_address_char(&mut self, ch: char) {
+        if !self.editing_address {
+            self.editing_address = true;
+        }
+        if !ch.is_control() && self.address_text.len() < 2048 {
+            self.address_text.push(ch);
+        }
+    }
+
+    pub fn backspace_address(&mut self) {
+        if self.editing_address {
+            self.address_text.pop();
+        }
+    }
+
+    pub fn cancel_address_edit(&mut self, current_url: &str) {
+        self.editing_address = false;
+        self.address_text = current_url.to_string();
+    }
+
+    /// Computes deterministic hit-test regions for the top chrome.
+    pub fn hit_test(&self, tabs: &[Tab], x: i32, y: i32) -> ChromeHit {
+        let total_h = self.total_height();
+        if y < 0 || y >= total_h {
+            return ChromeHit::None;
+        }
+
+        // Row 1: Tab strip
+        if y < TAB_BAR_HEIGHT {
+            let tab_w = compute_tab_width(self.width, tabs.len());
+            let mut cursor_x = 8;
+            for (idx, _tab) in tabs.iter().enumerate() {
+                let tab_rect = RectI {
+                    left: cursor_x,
+                    top: 6,
+                    right: cursor_x + tab_w,
+                    bottom: TAB_BAR_HEIGHT,
+                };
+                let close_rect = RectI {
+                    left: tab_rect.right - 24,
+                    top: 10,
+                    right: tab_rect.right - 6,
+                    bottom: TAB_BAR_HEIGHT - 6,
+                };
+                if close_rect.contains(x, y) {
+                    return ChromeHit::CloseTab(idx);
+                }
+                if tab_rect.contains(x, y) {
+                    return ChromeHit::Tab(idx);
+                }
+                cursor_x += tab_w + 4;
+            }
+            let plus_rect = RectI {
+                left: cursor_x + 2,
+                top: 8,
+                right: cursor_x + 30,
+                bottom: TAB_BAR_HEIGHT - 4,
+            };
+            if plus_rect.contains(x, y) {
+                return ChromeHit::NewTabButton;
+            }
+            return ChromeHit::None;
+        }
+
+        // Row 2: Navigation + Address Bar + Right Action Pills
+        if y < CHROME_HEIGHT {
+            let btn_top = TAB_BAR_HEIGHT + 6;
+            let btn_bot = CHROME_HEIGHT - 6;
+            let nav_buttons = [
+                (8, 38, ChromeHit::BackButton),
+                (42, 72, ChromeHit::ForwardButton),
+                (76, 106, ChromeHit::ReloadButton),
+                (110, 140, ChromeHit::HomeButton),
+            ];
+            for (left, right, hit) in nav_buttons {
+                if (RectI { left, top: btn_top, right, bottom: btn_bot }).contains(x, y) {
+                    return hit;
+                }
+            }
+
+            let dl_left = (self.width - 332).max(240);
+            let dl_btn = RectI { left: dl_left, top: btn_top, right: dl_left + 74, bottom: btn_bot };
+            if dl_btn.contains(x, y) {
+                return ChromeHit::DownloadsButton;
+            }
+            let media_btn = RectI { left: dl_left + 80, top: btn_top, right: dl_left + 158, bottom: btn_bot };
+            if media_btn.contains(x, y) {
+                return ChromeHit::OpenMediaButton;
+            }
+            let set_btn = RectI { left: dl_left + 164, top: btn_top, right: dl_left + 234, bottom: btn_bot };
+            if set_btn.contains(x, y) {
+                return ChromeHit::SettingsButton;
+            }
+            let diag_btn = RectI { left: dl_left + 240, top: btn_top, right: dl_left + 320, bottom: btn_bot };
+            if diag_btn.contains(x, y) {
+                return ChromeHit::DiagnosticsButton;
+            }
+
+            let addr_rect = RectI {
+                left: 148,
+                top: btn_top,
+                right: (dl_left - 10).max(160),
+                bottom: btn_bot,
+            };
+            if addr_rect.contains(x, y) {
+                return ChromeHit::AddressBar;
+            }
+            return ChromeHit::None;
+        }
+
+        // Row 3: Optional Bookmarks Bar
+        if self.show_bookmarks_bar && y < total_h {
+            let mut bx = 12;
+            for (idx, _item) in DEFAULT_BOOKMARKS_BAR.iter().enumerate() {
+                let item_w = 88;
+                let r = RectI {
+                    left: bx,
+                    top: CHROME_HEIGHT + 3,
+                    right: bx + item_w,
+                    bottom: total_h - 3,
+                };
+                if r.contains(x, y) {
+                    return ChromeHit::Bookmark(idx);
+                }
+                bx += item_w + 6;
+            }
+        }
+        ChromeHit::None
+    }
+}
+
+pub fn compute_tab_width(window_width: i32, tab_count: usize) -> i32 {
+    let available = (window_width - 56).max(160);
+    let count = tab_count.max(1) as i32;
+    (available / count).clamp(96, 220)
+}
+
+#[cfg(target_os = "windows")]
+pub mod gdiplus_paint {
+    use super::*;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+        DeleteDC, DeleteObject, DrawTextW, FillRect, SelectObject, SetBkMode, SetTextColor,
+        DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC, SRCCOPY, TRANSPARENT,
+    };
+    use windows::Win32::Graphics::GdiPlus::{
+        GdipCreateFromHDC, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics,
+        GdipFillRectangleI, GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup,
+        GdiplusStartupInput, GpBrush, GpGraphics, GpSolidFill, SmoothingModeAntiAlias,
+    };
+
+    /// RAII guard for process-wide GDI+ initialization.
+    pub struct GdiPlusToken {
+        token: usize,
+    }
+
+    impl GdiPlusToken {
+        pub fn startup() -> Option<Self> {
+            let mut token = 0usize;
+            let input = GdiplusStartupInput {
+                GdiplusVersion: 1,
+                ..Default::default()
+            };
+            let status = unsafe { GdiplusStartup(&mut token, &input, std::ptr::null_mut()) };
+            if status.0 == 0 {
+                Some(Self { token })
+            } else {
+                None
+            }
+        }
+    }
+
+    impl Drop for GdiPlusToken {
+        fn drop(&mut self) {
+            unsafe { GdiplusShutdown(self.token) };
+        }
+    }
+
+    /// Double-buffered GDI+ + ClearType text paint of the top tab strip, navigation toolbar,
+    /// and optional bookmarks bar using the active `ThemePalette`.
+    pub fn paint_chrome(
+        hdc: HDC,
+        width: i32,
+        tabs: &[Tab],
+        active_idx: usize,
+        chrome: &ChromeState,
+        settings: &Settings,
+    ) {
+        if width <= 0 {
+            return;
+        }
+        let palette = ThemePalette::from_settings(settings);
+        let total_h = chrome.total_height();
+
+        unsafe {
+            let mem_dc = CreateCompatibleDC(Some(hdc));
+            let bmp = CreateCompatibleBitmap(hdc, width, total_h);
+            let old_bmp = SelectObject(mem_dc, bmp.into());
+
+            // 1. GDI+ anti-aliased surface fills
+            let mut graphics: *mut GpGraphics = std::ptr::null_mut();
+            if GdipCreateFromHDC(mem_dc, &mut graphics).0 == 0 && !graphics.is_null() {
+                let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+
+                // Tab strip, toolbar, and optional bookmarks bar backgrounds
+                fill_argb(graphics, palette.strip_argb, 0, 0, width, TAB_BAR_HEIGHT);
+                fill_argb(graphics, palette.toolbar_argb, 0, TAB_BAR_HEIGHT, width, TOOLBAR_HEIGHT);
+                if chrome.show_bookmarks_bar {
+                    fill_argb(graphics, palette.toolbar_argb, 0, CHROME_HEIGHT, width, BOOKMARKS_BAR_HEIGHT);
+                }
+
+                // Tabs with bottom accent underline on the active tab
+                let tab_w = compute_tab_width(width, tabs.len());
+                let mut x = 8;
+                for (i, _tab) in tabs.iter().enumerate() {
+                    let color = if i == active_idx {
+                        palette.tab_active_argb
+                    } else if chrome.hovered_tab == Some(i) {
+                        palette.tab_hover_argb
+                    } else {
+                        palette.tab_idle_argb
+                    };
+                    fill_argb(graphics, color, x, 6, tab_w, TAB_BAR_HEIGHT - 6);
+                    if i == active_idx {
+                        fill_argb(graphics, palette.accent.argb, x + 8, TAB_BAR_HEIGHT - 3, (tab_w - 16).max(8), 3);
+                    }
+                    x += tab_w + 4;
+                }
+
+                // New-tab "+" pill
+                fill_argb(graphics, palette.btn_bg_argb, x + 2, 8, 28, TAB_BAR_HEIGHT - 12);
+
+                // Navigation buttons: Back, Forward, Reload, Home
+                let btn_y = TAB_BAR_HEIGHT + 6;
+                let btn_h = TOOLBAR_HEIGHT - 12;
+                for bx in [8, 42, 76, 110] {
+                    fill_argb(graphics, palette.btn_bg_argb, bx, btn_y, 30, btn_h);
+                }
+
+                // Address bar pill (accent border when editing)
+                let dl_left = (width - 332).max(240);
+                let addr_w = (dl_left - 158).max(80);
+                if chrome.editing_address {
+                    fill_argb(graphics, palette.accent.argb, 146, btn_y - 1, addr_w + 4, btn_h + 2);
+                }
+                fill_argb(graphics, palette.pill_bg_argb, 148, btn_y, addr_w, btn_h);
+
+                // Right action buttons: DL (accented when active), Media, Set, Diag
+                let dl_color = if chrome.active_dl_pct.is_some() {
+                    palette.accent.argb
+                } else {
+                    palette.btn_bg_argb
+                };
+                fill_argb(graphics, dl_color, dl_left, btn_y, 74, btn_h);
+                fill_argb(graphics, palette.btn_bg_argb, dl_left + 80, btn_y, 78, btn_h);
+                fill_argb(graphics, palette.btn_bg_argb, dl_left + 164, btn_y, 70, btn_h);
+                fill_argb(graphics, palette.btn_bg_argb, dl_left + 240, btn_y, 80, btn_h);
+
+                // Optional Bookmarks bar items
+                if chrome.show_bookmarks_bar {
+                    let mut bx = 12;
+                    for _ in DEFAULT_BOOKMARKS_BAR {
+                        fill_argb(graphics, palette.tab_idle_argb, bx, CHROME_HEIGHT + 3, 88, BOOKMARKS_BAR_HEIGHT - 6);
+                        bx += 94;
+                    }
+                }
+
+                let _ = GdipDeleteGraphics(graphics);
+            } else {
+                let bg = CreateSolidBrush(COLORREF(0x0017100D));
+                let rc = RECT { left: 0, top: 0, right: width, bottom: total_h };
+                let _ = FillRect(mem_dc, &rc, bg);
+                let _ = DeleteObject(bg.into());
+            }
+
+            // 2. Crisp Segoe UI text labels
+            let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+            let font = CreateFontW(
+                -13, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0,
+                PCWSTR(font_name.as_ptr()),
+            );
+            let old_font = SelectObject(mem_dc, font.into());
+            let _ = SetBkMode(mem_dc, TRANSPARENT);
+            let _ = SetTextColor(mem_dc, COLORREF(palette.text_colorref));
+
+            let tab_w = compute_tab_width(width, tabs.len());
+            let mut x = 8;
+            for tab in tabs {
+                draw_label(mem_dc, &tab.title, x + 10, 6, x + tab_w - 26, TAB_BAR_HEIGHT);
+                draw_center(mem_dc, "x", x + tab_w - 22, 6, x + tab_w - 4, TAB_BAR_HEIGHT);
+                x += tab_w + 4;
+            }
+            draw_center(mem_dc, "+", x + 2, 8, x + 30, TAB_BAR_HEIGHT - 4);
+
+            let btn_top = TAB_BAR_HEIGHT + 6;
+            let btn_bot = CHROME_HEIGHT - 6;
+            draw_center(mem_dc, "<", 8, btn_top, 38, btn_bot);
+            draw_center(mem_dc, ">", 42, btn_top, 72, btn_bot);
+            draw_center(mem_dc, "R", 76, btn_top, 106, btn_bot);
+            draw_center(mem_dc, "H", 110, btn_top, 140, btn_bot);
+
+            let dl_left = (width - 332).max(240);
+            let addr_display = if chrome.editing_address {
+                format!("{}|", chrome.address_text)
+            } else if chrome.address_text.is_empty() {
+                "Search or enter address (Ctrl+L)".to_string()
+            } else {
+                chrome.address_text.clone()
+            };
+            draw_label(mem_dc, &addr_display, 158, btn_top, dl_left - 18, btn_bot);
+
+            let dl_label = match chrome.active_dl_pct {
+                Some(pct) => format!("DL {pct}%"),
+                None => "DL".to_string(),
+            };
+            draw_center(mem_dc, &dl_label, dl_left, btn_top, dl_left + 74, btn_bot);
+            draw_center(mem_dc, "Media", dl_left + 80, btn_top, dl_left + 158, btn_bot);
+            draw_center(mem_dc, "Set", dl_left + 164, btn_top, dl_left + 234, btn_bot);
+            draw_center(mem_dc, "Diag", dl_left + 240, btn_top, dl_left + 320, btn_bot);
+
+            if chrome.show_bookmarks_bar {
+                let mut bx = 12;
+                for item in DEFAULT_BOOKMARKS_BAR {
+                    draw_center(mem_dc, item.label, bx, CHROME_HEIGHT + 3, bx + 88, total_h - 3);
+                    bx += 94;
+                }
+            }
+
+            let _ = SelectObject(mem_dc, old_font);
+            let _ = DeleteObject(font.into());
+
+            // 3. Single flicker-free blit to window DC
+            let _ = BitBlt(hdc, 0, 0, width, total_h, Some(mem_dc), 0, 0, SRCCOPY);
+            let _ = SelectObject(mem_dc, old_bmp);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem_dc);
+        }
+    }
+
+    unsafe fn fill_argb(g: *mut GpGraphics, argb: u32, x: i32, y: i32, w: i32, h: i32) {
+        let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+        if GdipCreateSolidFill(argb, &mut brush).0 == 0 && !brush.is_null() {
+            let _ = GdipFillRectangleI(g, brush as *mut GpBrush, x, y, w, h);
+            let _ = GdipDeleteBrush(brush as *mut GpBrush);
+        }
+    }
+
+    unsafe fn draw_label(hdc: HDC, text: &str, left: i32, top: i32, right: i32, bottom: i32) {
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut rc = RECT { left, top, right, bottom };
+        let _ = DrawTextW(hdc, &mut wide, &mut rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    unsafe fn draw_center(hdc: HDC, text: &str, left: i32, top: i32, right: i32, bottom: i32) {
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut rc = RECT { left, top, right, bottom };
+        let _ = DrawTextW(hdc, &mut wide, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::tabs::TabKind;
+
+    #[test]
+    fn hit_tests_nav_address_buttons_and_bookmarks() {
+        let tabs = vec![
+            Tab { id: 1, url: "browso://home".into(), title: "New Tab".into(), kind: TabKind::Normal, pinned: false, group_id: None, created_at_ms: 0 },
+        ];
+        let mut chrome = ChromeState {
+            address_text: String::new(),
+            editing_address: false,
+            focused: true,
+            hovered_tab: None,
+            width: 1200,
+            show_bookmarks_bar: true,
+            active_dl_pct: Some(42),
+        };
+        assert_eq!(chrome.hit_test(&tabs, 20, TAB_BAR_HEIGHT + 16), ChromeHit::BackButton);
+        assert_eq!(chrome.hit_test(&tabs, 55, TAB_BAR_HEIGHT + 16), ChromeHit::ForwardButton);
+        assert_eq!(chrome.hit_test(&tabs, 90, TAB_BAR_HEIGHT + 16), ChromeHit::ReloadButton);
+        assert_eq!(chrome.hit_test(&tabs, 125, TAB_BAR_HEIGHT + 16), ChromeHit::HomeButton);
+        assert_eq!(chrome.hit_test(&tabs, 300, TAB_BAR_HEIGHT + 16), ChromeHit::AddressBar);
+        assert_eq!(chrome.hit_test(&tabs, 1200 - 300, TAB_BAR_HEIGHT + 16), ChromeHit::DownloadsButton);
+        assert_eq!(chrome.hit_test(&tabs, 40, CHROME_HEIGHT + 12), ChromeHit::Bookmark(0));
+
+        chrome.push_address_char('h');
+        chrome.push_address_char('i');
+        chrome.backspace_address();
+        assert_eq!(chrome.address_text, "h");
+    }
+}

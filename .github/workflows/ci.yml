@@ -1,0 +1,113 @@
+name: Browso CI & Release
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  oauth-worker-test:
+    name: OAuth Worker Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run Cloudflare Worker unit tests
+        run: node server/test.mjs
+
+  windows-build-and-test:
+    name: Windows Build, Test & Package
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      BROWSO_UPDATE_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy lints
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build, test, and package release artifacts
+        shell: pwsh
+        run: .\build.ps1 -Test
+
+      - name: Verify SHA256SUMS.txt integrity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = Join-Path $PWD "dist"
+          $lines = Get-Content (Join-Path $dist "SHA256SUMS.txt") | Where-Object { $_.Trim() -ne "" }
+          if ($lines.Count -lt 3) { throw "Expected at least 3 entries in SHA256SUMS.txt" }
+          foreach ($line in $lines) {
+            $parts = $line -split "\s+", 2
+            $expected = $parts[0].Trim().ToLowerInvariant()
+            $file = Join-Path $dist $parts[1].Trim()
+            if (-not (Test-Path $file)) { throw "Missing artifact listed in SHA256SUMS.txt: $file" }
+            $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "SHA-256 mismatch for $($parts[1]): expected $expected, got $actual" }
+          }
+          Write-Host "Verified $($lines.Count) release artifact checksums." -ForegroundColor Green
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: browso-windows-x64
+          path: |
+            dist/Browso.exe
+            dist/Browso-Setup.exe
+            dist/Browso-Portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [oauth-worker-test, windows-build-and-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: browso-windows-x64
+          path: release-assets
+
+      - name: Create GitHub Release with SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            release-assets/Browso.exe \
+            release-assets/Browso-Setup.exe \
+            release-assets/Browso-Portable.zip \
+            release-assets/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Browso ${GITHUB_REF_NAME}" \
+            --generate-notes
