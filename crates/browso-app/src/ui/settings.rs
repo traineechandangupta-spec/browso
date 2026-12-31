@@ -85,8 +85,8 @@ pub fn render_settings_html(settings: &Settings, saved_banner: bool, ipc_token: 
         "<!doctype html><html lang='en'><head><meta charset='utf-8'/><title>Browso Settings</title><style>\
         :root{{{css_vars}}}\
         *{{box-sizing:border-box;margin:0;padding:0}}\
-        body{{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,sans-serif;display:flex;min-height:100vh}}\
-        aside{{width:250px;background:var(--panel);border-right:1px solid var(--border);padding:18px 14px;display:flex;flex-direction:column;gap:8px;position:sticky;top:0;height:100vh}}\
+        body{{background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI Variable','Segoe UI',system-ui,sans-serif;-webkit-font-smoothing:antialiased;display:flex;min-height:100vh}}\
+        aside{{width:244px;background:var(--panel);border-right:1px solid var(--border);padding:18px 12px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;height:100vh}}\
         .search{{width:100%;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:13px;outline:none;margin-bottom:8px}}\
         .search:focus{{border-color:var(--accent)}}\
         .nav-group{{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);padding:10px 10px 4px}}\
@@ -112,7 +112,7 @@ pub fn render_settings_html(settings: &Settings, saved_banner: bool, ipc_token: 
         .switch input{{opacity:0;width:0;height:0}}\
         .slider{{position:absolute;cursor:pointer;inset:0;background:var(--surface);border:1px solid var(--border);border-radius:999px;transition:.18s}}\
         .slider:before{{content:'';position:absolute;height:18px;width:18px;left:2px;top:2px;background:var(--text);border-radius:50%;transition:.18s}}\
-        .switch input:checked+.slider{{background:var(--accent);border-color:transparent}}\
+        .switch input:checked+.slider{{background:#30d158;border-color:transparent}}\
         .switch input:checked+.slider:before{{transform:translateX(20px);background:#fff}}\
         .swatches{{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px;margin-top:8px}}\
         .swatch{{background:var(--bg);border:2px solid var(--border);border-radius:12px;padding:8px;color:var(--text);font-size:12px;cursor:pointer;display:flex;flex-direction:column;gap:6px;align-items:center}}\
@@ -184,6 +184,7 @@ pub fn render_settings_html(settings: &Settings, saved_banner: bool, ipc_token: 
             <div class='row'><div class='lbl'>Focus Address Bar</div><span class='kbd'>Ctrl + L</span></div>\
             <div class='row'><div class='lbl'>New Tab</div><span class='kbd'>Ctrl + T</span></div>\
             <div class='row'><div class='lbl'>Downloads Manager</div><span class='kbd'>Ctrl + J</span></div>\
+            <div class='row'><div class='lbl'>Open EPUB Reader</div><span class='kbd'>Ctrl + E</span></div>\
             <div class='row'><div class='lbl'>Open Local Media Player</div><span class='kbd'>Ctrl + O</span></div>\
             <div class='row'><div class='lbl'>Toggle Bookmarks Bar</div><span class='kbd'>Ctrl + Shift + B</span></div>\
             <div class='row'><div class='lbl'>Settings</div><span class='kbd'>Ctrl + ,</span></div>\
@@ -240,7 +241,7 @@ mod tests {
         assert!(html.contains("data-mode='sepia'"));
         assert!(html.contains("data-mode='nordic'"));
         assert!(html.contains("data-mode='dark'"));
-        assert!(html.contains("data-mode='amoled'"));
+        assert!(html.contains("data-mode='oled'"));
         assert!(html.contains("sec-tok-1"));
     }
 }

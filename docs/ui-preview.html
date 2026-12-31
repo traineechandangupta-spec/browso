@@ -1,0 +1,1814 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Browso v1.0.0 — Apple-Style Interactive UI Preview</title>
+<style>
+  :root {
+    --bg: #0b0c10;
+    --panel: rgba(28, 30, 38, 0.72);
+    --panel-solid: #181a22;
+    --surface: rgba(255, 255, 255, 0.06);
+    --surface-hover: rgba(255, 255, 255, 0.11);
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #f5f5f7;
+    --muted: #98989f;
+    --chrome-glass: rgba(24, 25, 32, 0.78);
+    --tab-active: rgba(255, 255, 255, 0.13);
+    --tab-hover: rgba(255, 255, 255, 0.07);
+    --pill: rgba(255, 255, 255, 0.07);
+    --pill-focus: rgba(255, 255, 255, 0.11);
+    --scene-mesh: radial-gradient(circle at 18% 15%, rgba(41, 151, 255, 0.16), transparent 44%),
+                  radial-gradient(circle at 82% 20%, rgba(168, 85, 247, 0.13), transparent 46%),
+                  radial-gradient(circle at 50% 88%, rgba(16, 185, 129, 0.08), transparent 50%),
+                  linear-gradient(180deg, #0b0d14 0%, #111420 100%);
+    --tile-glass: rgba(255, 255, 255, 0.06);
+    --tile-hover: rgba(255, 255, 255, 0.11);
+    --accent: #0a84ff;
+    --accent-end: #5ac8fa;
+    --accent-grad: linear-gradient(135deg, #0a84ff, #5ac8fa);
+    --shadow-win: 0 36px 90px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+    --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.24);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", "Inter", sans-serif;
+    background: #050609;
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Apple-Minimal Preview Switcher Bar */
+  .demo-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 18px;
+    background: rgba(18, 19, 24, 0.82);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(24px) saturate(180%);
+    position: sticky;
+    top: 0;
+    z-index: 40;
+  }
+  .demo-left, .demo-right {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .demo-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #f5f5f7;
+  }
+  .demo-brand-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--accent-grad);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(10, 132, 255, 0.35);
+  }
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .demo-btn {
+    border: none;
+    background: transparent;
+    color: #a1a1aa;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.18s, color 0.18s, box-shadow 0.18s;
+  }
+  .demo-btn:hover { color: #fff; }
+  .demo-btn.active {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    font-weight: 600;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  }
+  .accent-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: transform 0.16s, border-color 0.16s;
+    margin: 0 2px;
+  }
+  .accent-dot:hover { transform: scale(1.16); }
+  .accent-dot.active { border-color: #ffffff; transform: scale(1.18); }
+
+  /* Stage */
+  .stage {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px 18px 26px;
+    background:
+      radial-gradient(circle at 25% 10%, rgba(10, 132, 255, 0.10), transparent 45%),
+      radial-gradient(circle at 75% 90%, rgba(90, 200, 250, 0.08), transparent 45%),
+      #050609;
+  }
+
+  /* Apple Safari / macOS Liquid-Glass Window Frame */
+  .win-frame {
+    width: 100%;
+    max-width: 1180px;
+    height: 704px;
+    min-height: 580px;
+    border-radius: 18px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-win);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    color: var(--text);
+    transition: background 0.24s ease, color 0.24s ease, border-color 0.24s ease;
+  }
+
+  /* Unified Translucent Chrome Header */
+  .chrome-header {
+    background: var(--chrome-glass);
+    backdrop-filter: blur(28px) saturate(180%);
+    border-bottom: 1px solid var(--border);
+    transition: background 0.24s ease, border-color 0.24s ease;
+  }
+
+  /* Row 1: Safari-Style Toolbar + Centered Smart Search Field */
+  .toolbar {
+    height: 50px;
+    padding: 0 14px;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 12px;
+  }
+  .toolbar-left, .toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .nav-icon-btn {
+    width: 30px;
+    height: 30px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text);
+    opacity: 0.82;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s, opacity 0.15s;
+  }
+  .nav-icon-btn:hover { background: var(--surface-hover); opacity: 1; }
+  .nav-icon-btn.accent-pill {
+    width: auto;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--accent-grad);
+    color: #fff;
+    opacity: 1;
+    border-radius: 999px;
+    height: 26px;
+  }
+
+  /* Centered Safari Smart Search Capsule */
+  .omnibox-shell {
+    display: flex;
+    justify-content: center;
+    min-width: 0;
+  }
+  .omnibox-wrap {
+    width: 100%;
+    max-width: 520px;
+    height: 32px;
+    background: var(--pill);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 8px;
+    transition: background 0.16s, border-color 0.16s, box-shadow 0.16s, max-width 0.2s;
+  }
+  .omnibox-wrap:focus-within {
+    background: var(--pill-focus);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.22);
+    max-width: 600px;
+  }
+  .sec-shield {
+    width: 15px;
+    height: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .omnibox-input {
+    flex: 1;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 12.5px;
+    font-family: inherit;
+    text-align: center;
+    min-width: 0;
+  }
+  .omnibox-input:focus { text-align: left; }
+  .omnibox-input::placeholder { color: var(--muted); }
+  .omnibox-reload {
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .omnibox-reload:hover { background: var(--surface-hover); color: var(--text); }
+
+  /* Row 2: Floating Capsule Tab Bar */
+  .tab-strip {
+    height: 36px;
+    padding: 0 12px 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    user-select: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tab-strip::-webkit-scrollbar { display: none; }
+  .tab {
+    position: relative;
+    height: 28px;
+    min-width: 130px;
+    max-width: 230px;
+    flex: 1 1 160px;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 0 8px 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    transition: background 0.16s, color 0.16s, border-color 0.16s, box-shadow 0.16s;
+  }
+  .tab:hover { background: var(--tab-hover); color: var(--text); }
+  .tab.active {
+    background: var(--tab-active);
+    border-color: var(--border);
+    color: var(--text);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+  .tab-icon {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8.5px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .tab-title {
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tab-close {
+    width: 16px;
+    height: 16px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 0.12s, background 0.12s;
+  }
+  .tab:hover .tab-close, .tab.active .tab-close { opacity: 0.72; }
+  .tab-close:hover { background: var(--surface-hover); opacity: 1 !important; }
+  .new-tab-btn {
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 17px;
+    font-weight: 400;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .new-tab-btn:hover { background: var(--surface-hover); color: var(--text); }
+
+  /* Row 3: Delicate Translucent Favorites Bar */
+  .bookmarks-bar {
+    height: 30px;
+    padding: 0 14px 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .bookmarks-bar.hidden { display: none; }
+  .bookmarks-bar::-webkit-scrollbar { display: none; }
+  .bm-item {
+    height: 22px;
+    padding: 0 9px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s, color 0.14s;
+  }
+  .bm-item:hover { background: var(--surface-hover); color: var(--text); }
+  .bm-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 3.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 7.5px;
+    font-weight: 700;
+    color: #fff;
+  }
+
+  /* Viewport */
+  .viewport {
+    flex: 1;
+    overflow-y: auto;
+    position: relative;
+    background: var(--bg);
+  }
+
+  /* View 1: Apple Safari Start Page (browso://home) */
+  .newtab-scene {
+    min-height: 100%;
+    background: var(--scene-mesh);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 34px 24px 28px;
+  }
+  .hero-block {
+    text-align: center;
+    margin-bottom: 22px;
+  }
+  .wordmark {
+    font-size: 42px;
+    font-weight: 700;
+    letter-spacing: -0.04em;
+    color: var(--text);
+    line-height: 1.05;
+  }
+  .hero-sub {
+    font-size: 13px;
+    color: var(--muted);
+    margin-top: 6px;
+    letter-spacing: -0.005em;
+  }
+  .scene-search {
+    width: 100%;
+    max-width: 540px;
+    height: 46px;
+    border-radius: 999px;
+    background: var(--tile-glass);
+    backdrop-filter: blur(22px) saturate(160%);
+    border: 1px solid var(--border-strong);
+    display: flex;
+    align-items: center;
+    padding: 0 18px;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 14px;
+    cursor: text;
+    margin-bottom: 30px;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.16s, background 0.16s, transform 0.16s;
+  }
+  .scene-search:hover {
+    border-color: var(--accent);
+    background: var(--tile-hover);
+  }
+  .section-wrap {
+    width: 100%;
+    max-width: 640px;
+  }
+  .section-eyebrow {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    margin-bottom: 12px;
+    padding-left: 4px;
+  }
+  .dial-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 22px;
+  }
+  .dial-tile {
+    background: var(--tile-glass);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 16px 10px 13px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    color: var(--text);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.16s, border-color 0.16s, box-shadow 0.18s;
+  }
+  .dial-tile:hover {
+    transform: translateY(-3px);
+    background: var(--tile-hover);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card);
+  }
+  .tile-squircle {
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 700;
+    font-size: 14px;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+  }
+  .tile-label { font-size: 12px; font-weight: 500; text-align: center; letter-spacing: -0.01em; }
+
+  /* Safari-Style Privacy Report Glass Card */
+  .privacy-card {
+    width: 100%;
+    max-width: 640px;
+    background: var(--tile-glass);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .privacy-left { display: flex; align-items: center; gap: 12px; }
+  .privacy-shield-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: rgba(48, 209, 88, 0.16);
+    color: #30d158;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .privacy-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+  .privacy-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .privacy-pill {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 5px 11px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  /* View 2: macOS System Settings (browso://settings) */
+  .settings-layout { display: flex; min-height: 100%; }
+  .settings-side {
+    width: 224px;
+    background: var(--panel);
+    backdrop-filter: blur(22px);
+    border-right: 1px solid var(--border);
+    padding: 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .settings-search {
+    width: 100%;
+    padding: 7px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12.5px;
+    outline: none;
+    margin-bottom: 10px;
+  }
+  .s-nav {
+    text-align: left;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    padding: 8px 10px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .s-nav:hover { background: var(--surface); }
+  .s-nav.active { background: var(--accent); color: #fff; }
+  .settings-main { flex: 1; padding: 24px 32px; max-width: 780px; }
+  .s-hdr { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; gap: 12px; }
+  .s-toast {
+    background: rgba(48, 209, 88, 0.16);
+    border: 1px solid rgba(48, 209, 88, 0.45);
+    color: #30d158;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+  .s-toast.show { opacity: 1; }
+  .s-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 6px 18px;
+    margin-bottom: 16px;
+  }
+  .s-card-title {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    margin: 0 0 8px 6px;
+  }
+  .s-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border);
+  }
+  .s-row:first-child { border-top: none; }
+  .s-hint { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .mode-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .mode-pill {
+    padding: 5px 11px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .mode-pill:hover { color: var(--text); }
+  .mode-pill.active {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  .swatch-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 4px 0;
+  }
+  .swatch-circle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .swatch-circle.active { color: var(--text); font-weight: 600; }
+  .swatch-orb {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    transition: transform 0.15s, border-color 0.15s;
+  }
+  .swatch-circle.active .swatch-orb { border-color: var(--text); transform: scale(1.12); }
+
+  /* Authentic Apple Switch */
+  .toggle {
+    position: relative;
+    width: 44px;
+    height: 26px;
+    border-radius: 999px;
+    background: rgba(120, 120, 128, 0.34);
+    border: none;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.2s ease;
+  }
+  .toggle::after {
+    content: '';
+    position: absolute;
+    width: 22px;
+    height: 22px;
+    top: 2px;
+    left: 2px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.26);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .toggle.on { background: #30d158; }
+  .toggle.on::after { transform: translateX(18px); }
+
+  /* View 3: Apple Books-Style EPUB Reader */
+  .epub-shell { min-height: 100%; display: flex; flex-direction: column; background: var(--bg); }
+  .epub-bar {
+    padding: 10px 22px;
+    background: var(--chrome-glass);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .epub-spread {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    max-width: 900px;
+    width: 100%;
+    margin: 24px auto;
+    padding: 0 20px;
+  }
+  .epub-spread.single { grid-template-columns: 1fr; max-width: 620px; }
+  .epub-page {
+    background: var(--panel-solid);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 34px 36px;
+    line-height: 1.82;
+    box-shadow: var(--shadow-card);
+  }
+  .epub-page h2 { font-family: "New York", Georgia, serif; font-size: 22px; font-weight: 600; margin-bottom: 14px; letter-spacing: -0.015em; }
+  .epub-page p { font-family: "New York", Georgia, serif; margin-bottom: 13px; opacity: 0.9; }
+  .apple-pill-btn {
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s;
+  }
+  .apple-pill-btn:hover { background: var(--surface-hover); }
+  .apple-pill-btn.primary { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+
+  /* View 4: Downloads */
+  .dl-wrap { max-width: 740px; margin: 28px auto; padding: 0 22px; }
+  .dl-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px 18px;
+    margin-top: 12px;
+  }
+  .dl-bar-track { height: 6px; border-radius: 999px; background: var(--surface); overflow: hidden; margin: 12px 0 8px; }
+  .dl-bar-fill { height: 100%; border-radius: 999px; background: var(--accent-grad); transition: width 0.25s; }
+
+  /* View 5: Web Page */
+  .web-wrap {
+    max-width: 660px;
+    margin: 52px auto;
+    padding: 32px 34px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    box-shadow: var(--shadow-card);
+  }
+  .web-wrap h1 { font-size: 28px; letter-spacing: -0.025em; margin-bottom: 10px; }
+  .web-wrap p { color: var(--muted); line-height: 1.65; margin-bottom: 18px; font-size: 14.5px; }
+
+  /* Apple-Style Animated Browso-Setup.exe */
+  .setup-window {
+    width: 100%;
+    max-width: 540px;
+    height: 396px;
+    border-radius: 22px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: radial-gradient(circle at 50% 0%, rgba(10, 132, 255, 0.22), transparent 58%),
+                linear-gradient(180deg, #0d1018 0%, #141824 100%);
+    box-shadow: 0 38px 90px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    color: #f5f5f7;
+  }
+  .setup-titlebar {
+    height: 38px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #98989f;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .setup-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 48px;
+    position: relative;
+    text-align: center;
+  }
+  .setup-orb {
+    position: absolute;
+    top: 18px;
+    width: 164px;
+    height: 164px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(10, 132, 255, 0.44), rgba(10, 132, 255, 0) 70%);
+    animation: breathe 2.8s ease-in-out infinite;
+    pointer-events: none;
+  }
+  .setup-app-icon {
+    width: 60px;
+    height: 60px;
+    border-radius: 16px;
+    background: var(--accent-grad);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 28px;
+    font-weight: 700;
+    color: #fff;
+    box-shadow: 0 14px 32px rgba(10, 132, 255, 0.36);
+    margin-bottom: 14px;
+    position: relative;
+  }
+  @keyframes breathe {
+    0%, 100% { transform: scale(0.92); opacity: 0.72; }
+    50% { transform: scale(1.12); opacity: 1; }
+  }
+  .setup-progress-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10);
+    overflow: hidden;
+    margin: 18px 0 24px;
+  }
+  .setup-progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: #0a84ff;
+    transition: width 0.28s ease, background 0.28s ease;
+  }
+  .setup-cta {
+    min-width: 196px;
+    height: 40px;
+    border: none;
+    border-radius: 999px;
+    background: #0a84ff;
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 22px rgba(10, 132, 255, 0.35);
+    transition: transform 0.15s, filter 0.15s;
+  }
+  .setup-cta:hover { filter: brightness(1.08); transform: translateY(-1px); }
+
+  /* Frosted Context Menu */
+  .ctx-menu {
+    position: fixed;
+    min-width: 214px;
+    background: var(--panel-solid);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 5px;
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.50);
+    z-index: 90;
+    display: none;
+  }
+  .ctx-menu.open { display: block; }
+  .ctx-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+  }
+  .ctx-item:hover { background: var(--accent); color: #fff; }
+  .ctx-item:hover .ctx-kbd { color: rgba(255, 255, 255, 0.85); }
+  .ctx-sep { height: 1px; background: var(--border); margin: 4px 8px; }
+  .ctx-kbd { color: var(--muted); font-size: 11px; }
+
+  .hidden { display: none !important; }
+
+  @media (max-width: 760px) {
+    .win-frame { height: 650px; }
+    .dial-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .settings-side { display: none; }
+    .epub-spread { grid-template-columns: 1fr; }
+    .hide-sm { display: none !important; }
+    .privacy-card { flex-direction: column; align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+
+<div class="demo-bar">
+  <div class="demo-left">
+    <span class="demo-brand">
+      <span class="demo-brand-icon">B</span>
+      <span>Browso 1.0</span>
+    </span>
+    <div class="segmented" id="surface-switcher">
+      <button type="button" class="demo-btn active" data-surface="browser">Browser</button>
+      <button type="button" class="demo-btn" data-surface="setup">Browso-Setup.exe</button>
+    </div>
+  </div>
+  <div class="demo-right">
+    <div class="segmented" id="top-theme-switcher">
+      <button type="button" class="demo-btn" data-mode="light">Light</button>
+      <button type="button" class="demo-btn" data-mode="sepia">Sepia</button>
+      <button type="button" class="demo-btn" data-mode="nordic">Nordic</button>
+      <button type="button" class="demo-btn active" data-mode="dark">Dark</button>
+      <button type="button" class="demo-btn" data-mode="oled">Oled</button>
+    </div>
+    <div class="segmented" id="top-accent-switcher" aria-label="Accent swatches"></div>
+  </div>
+</div>
+
+<main class="stage">
+  <section class="win-frame" id="browser-frame" aria-label="Browso Apple-style browser preview">
+    <header class="chrome-header">
+      <!-- Unified Apple Safari Toolbar -->
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <button type="button" class="nav-icon-btn" id="btn-home" title="Start Page">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+          </button>
+          <button type="button" class="nav-icon-btn" id="btn-back" title="Back">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button type="button" class="nav-icon-btn" id="btn-fwd" title="Forward">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+
+        <div class="omnibox-shell">
+          <form class="omnibox-wrap" id="omnibox-form">
+            <span class="sec-shield" id="sec-dot" title="Privacy Shield Active">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </span>
+            <input
+              type="text"
+              id="omnibox-input"
+              class="omnibox-input"
+              placeholder="Search or enter website name"
+              autocomplete="off"
+            />
+            <button type="button" class="omnibox-reload" id="btn-reload" title="Reload">
+              <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+          </form>
+        </div>
+
+        <div class="toolbar-right">
+          <button type="button" class="nav-icon-btn accent-pill" id="btn-dl" title="Downloads">64%</button>
+          <button type="button" class="nav-icon-btn hide-sm" id="btn-epub" title="EPUB Reader (Ctrl+E)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          </button>
+          <button type="button" class="nav-icon-btn" id="btn-settings" title="Settings (Ctrl+,)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+          <button type="button" class="nav-icon-btn hide-sm" id="btn-diag" title="Open Web Page">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Floating Capsule Tabs -->
+      <div class="tab-strip" id="tab-strip"></div>
+
+      <!-- Delicate Favorites Bar -->
+      <div class="bookmarks-bar" id="bookmarks-bar"></div>
+    </header>
+
+    <div class="viewport" id="viewport"></div>
+  </section>
+
+  <!-- Apple-Style Animated Browso-Setup.exe -->
+  <section class="setup-window hidden" id="setup-frame" aria-label="Animated Browso-Setup.exe preview">
+    <div class="setup-titlebar">
+      <span>Browso Setup</span>
+      <span>Version 1.0.0</span>
+    </div>
+    <div class="setup-body">
+      <div class="setup-orb"></div>
+      <div class="setup-app-icon">B</div>
+      <div style="font-size:30px;font-weight:700;letter-spacing:-0.03em;position:relative">Browso</div>
+      <div style="font-size:13.5px;color:#98989f;margin-top:4px;position:relative">Fast. Private. Native for Windows.</div>
+      <div id="setup-stage" style="font-size:12.5px;color:#d1d1d6;margin-top:20px;position:relative">Install to %LOCALAPPDATA%\Programs\Browso</div>
+      <div class="setup-progress-track">
+        <div class="setup-progress-fill" id="setup-progress-fill"></div>
+      </div>
+      <button type="button" class="setup-cta" id="setup-cta">Install Browso</button>
+    </div>
+  </section>
+</main>
+
+<div class="ctx-menu" id="ctx-menu"></div>
+
+<script>
+const THEMES = {
+  light: {
+    bg:'#f5f5f7', panel:'rgba(255,255,255,0.78)', panelSolid:'#ffffff',
+    surface:'rgba(0,0,0,0.045)', surfaceHover:'rgba(0,0,0,0.08)',
+    border:'rgba(0,0,0,0.08)', borderStrong:'rgba(0,0,0,0.13)',
+    text:'#1d1d1f', muted:'#6e6e73',
+    chromeGlass:'rgba(246,246,249,0.82)', tabActive:'rgba(255,255,255,0.96)', tabHover:'rgba(0,0,0,0.05)',
+    pill:'rgba(0,0,0,0.05)', pillFocus:'rgba(255,255,255,0.96)',
+    mesh:'radial-gradient(circle at 20% 15%, rgba(0,113,227,0.10), transparent 44%), radial-gradient(circle at 80% 18%, rgba(90,200,250,0.12), transparent 45%), linear-gradient(180deg, #f5f7fb 0%, #eaedf5 100%)',
+    tileGlass:'rgba(255,255,255,0.78)', tileHover:'rgba(255,255,255,0.96)'
+  },
+  sepia: {
+    bg:'#f6efe2', panel:'rgba(251,247,239,0.82)', panelSolid:'#fbf7ef',
+    surface:'rgba(70,52,30,0.06)', surfaceHover:'rgba(70,52,30,0.11)',
+    border:'rgba(90,68,42,0.14)', borderStrong:'rgba(90,68,42,0.22)',
+    text:'#2b2218', muted:'#6e5d4a',
+    chromeGlass:'rgba(244,236,222,0.86)', tabActive:'rgba(255,251,243,0.96)', tabHover:'rgba(70,52,30,0.06)',
+    pill:'rgba(70,52,30,0.06)', pillFocus:'rgba(255,251,243,0.98)',
+    mesh:'radial-gradient(circle at 20% 15%, rgba(217,119,6,0.10), transparent 46%), linear-gradient(180deg, #f8f1e4 0%, #eae0cc 100%)',
+    tileGlass:'rgba(255,251,244,0.76)', tileHover:'rgba(255,252,247,0.96)'
+  },
+  nordic: {
+    bg:'#242933', panel:'rgba(46,52,64,0.78)', panelSolid:'#2e3440',
+    surface:'rgba(236,239,244,0.07)', surfaceHover:'rgba(236,239,244,0.12)',
+    border:'rgba(236,239,244,0.11)', borderStrong:'rgba(236,239,244,0.18)',
+    text:'#eceff4', muted:'#a5b1c2',
+    chromeGlass:'rgba(42,48,60,0.84)', tabActive:'rgba(236,239,244,0.13)', tabHover:'rgba(236,239,244,0.07)',
+    pill:'rgba(236,239,244,0.07)', pillFocus:'rgba(236,239,244,0.12)',
+    mesh:'radial-gradient(circle at 22% 16%, rgba(136,192,208,0.16), transparent 46%), radial-gradient(circle at 80% 22%, rgba(129,161,193,0.14), transparent 46%), linear-gradient(180deg, #242933 0%, #2e3440 100%)',
+    tileGlass:'rgba(59,66,82,0.58)', tileHover:'rgba(67,76,94,0.82)'
+  },
+  dark: {
+    bg:'#0b0c10', panel:'rgba(28,30,38,0.72)', panelSolid:'#181a22',
+    surface:'rgba(255,255,255,0.06)', surfaceHover:'rgba(255,255,255,0.11)',
+    border:'rgba(255,255,255,0.10)', borderStrong:'rgba(255,255,255,0.16)',
+    text:'#f5f5f7', muted:'#98989f',
+    chromeGlass:'rgba(24,25,32,0.78)', tabActive:'rgba(255,255,255,0.13)', tabHover:'rgba(255,255,255,0.07)',
+    pill:'rgba(255,255,255,0.07)', pillFocus:'rgba(255,255,255,0.11)',
+    mesh:'radial-gradient(circle at 18% 15%, rgba(10,132,255,0.16), transparent 44%), radial-gradient(circle at 82% 20%, rgba(168,85,247,0.12), transparent 46%), linear-gradient(180deg, #0b0d14 0%, #121520 100%)',
+    tileGlass:'rgba(255,255,255,0.06)', tileHover:'rgba(255,255,255,0.11)'
+  },
+  oled: {
+    bg:'#000000', panel:'rgba(14,15,20,0.86)', panelSolid:'#0d0e13',
+    surface:'rgba(255,255,255,0.055)', surfaceHover:'rgba(255,255,255,0.11)',
+    border:'rgba(255,255,255,0.10)', borderStrong:'rgba(255,255,255,0.18)',
+    text:'#f5f5f7', muted:'#8e8e93',
+    chromeGlass:'rgba(8,9,12,0.90)', tabActive:'rgba(255,255,255,0.12)', tabHover:'rgba(255,255,255,0.06)',
+    pill:'rgba(255,255,255,0.06)', pillFocus:'rgba(255,255,255,0.11)',
+    mesh:'radial-gradient(circle at 50% 0%, rgba(10,132,255,0.11), transparent 42%), linear-gradient(180deg, #000000 0%, #050608 100%)',
+    tileGlass:'rgba(255,255,255,0.045)', tileHover:'rgba(255,255,255,0.095)'
+  }
+};
+
+const ACCENTS = [
+  { id:'ocean', label:'Blue', start:'#0a84ff', end:'#5ac8fa' },
+  { id:'aurora', label:'Indigo', start:'#5e5ce6', end:'#bf5af2' },
+  { id:'sunset', label:'Orange', start:'#ff9f0a', end:'#ff375f' },
+  { id:'forest', label:'Green', start:'#30d158', end:'#64d2ff' },
+  { id:'gold', label:'Yellow', start:'#ffd60a', end:'#ff9f0a' },
+  { id:'rose', label:'Pink', start:'#ff375f', end:'#ff6482' },
+  { id:'graphite', label:'Graphite', start:'#8e8e93', end:'#aeaeb2' }
+];
+
+const SPEED_DIAL = [
+  { label:'Google', short:'G', url:'https://www.google.com', grad:'linear-gradient(135deg,#0a84ff,#5ac8fa)' },
+  { label:'YouTube', short:'YT', url:'https://www.youtube.com', grad:'linear-gradient(135deg,#ff3b30,#ff6961)' },
+  { label:'GitHub', short:'GH', url:'https://github.com', grad:'linear-gradient(135deg,#3a3a3c,#636366)' },
+  { label:'Wikipedia', short:'W', url:'https://www.wikipedia.org', grad:'linear-gradient(135deg,#636366,#8e8e93)' },
+  { label:'EPUB Reader', short:'EB', url:'browso://epub', grad:'linear-gradient(135deg,#30b0c7,#0a84ff)' },
+  { label:'Downloads', short:'DL', url:'browso://downloads', grad:'linear-gradient(135deg,#5e5ce6,#bf5af2)' },
+  { label:'Settings', short:'ST', url:'browso://settings', grad:'linear-gradient(135deg,#30d158,#34c759)' },
+  { label:'Example', short:'EX', url:'https://example.com', grad:'linear-gradient(135deg,#ff9f0a,#ffd60a)' }
+];
+
+const BOOKMARKS = [
+  { label:'Google', short:'G', url:'https://www.google.com', color:'#0a84ff' },
+  { label:'YouTube', short:'Y', url:'https://www.youtube.com', color:'#ff3b30' },
+  { label:'GitHub', short:'GH', url:'https://github.com', color:'#48484a' },
+  { label:'Wikipedia', short:'W', url:'https://www.wikipedia.org', color:'#636366' },
+  { label:'EPUB Reader', short:'EB', url:'browso://epub', color:'#30b0c7' },
+  { label:'Downloads', short:'DL', url:'browso://downloads', color:'#5e5ce6' },
+  { label:'Start Page', short:'B', url:'browso://home', color:'#0a84ff' }
+];
+
+const state = {
+  surface: 'browser',
+  colorMode: 'dark',
+  accent: 'ocean',
+  showBookmarksBar: true,
+  adblock: true,
+  restoreTabs: true,
+  epubTwoPage: true,
+  epubFontSize: 15,
+  settingsSection: 'appearance',
+  settingsFilter: '',
+  nextTabId: 4,
+  activeTabId: 1,
+  tabs: [
+    { id: 1, url: 'browso://home', title: 'Start Page', badge: 'B', color: '#0a84ff', history: ['browso://home'], hIdx: 0 },
+    { id: 2, url: 'browso://epub', title: 'EPUB Reader', badge: 'EB', color: '#30b0c7', history: ['browso://epub'], hIdx: 0 },
+    { id: 3, url: 'browso://settings', title: 'Settings', badge: 'ST', color: '#30d158', history: ['browso://settings'], hIdx: 0 }
+  ],
+  downloads: [
+    { id: 'dl-1', name: 'Browso-1.0.0-Portable.zip', pct: 64, state: 'downloading', segments: 4, speed: '18.4 MB/s' },
+    { id: 'dl-2', name: 'easylist_bundle.zip', pct: 100, state: 'done', segments: 4, speed: 'Completed' }
+  ],
+  setupState: 'idle',
+  setupTimer: null
+};
+
+function applyTheme() {
+  const t = THEMES[state.colorMode] || THEMES.dark;
+  const a = ACCENTS.find(x => x.id === state.accent) || ACCENTS[0];
+  const r = document.documentElement.style;
+  r.setProperty('--bg', t.bg);
+  r.setProperty('--panel', t.panel);
+  r.setProperty('--panel-solid', t.panelSolid);
+  r.setProperty('--surface', t.surface);
+  r.setProperty('--surface-hover', t.surfaceHover);
+  r.setProperty('--border', t.border);
+  r.setProperty('--border-strong', t.borderStrong);
+  r.setProperty('--text', t.text);
+  r.setProperty('--muted', t.muted);
+  r.setProperty('--chrome-glass', t.chromeGlass);
+  r.setProperty('--tab-active', t.tabActive);
+  r.setProperty('--tab-hover', t.tabHover);
+  r.setProperty('--pill', t.pill);
+  r.setProperty('--pill-focus', t.pillFocus);
+  r.setProperty('--scene-mesh', t.mesh);
+  r.setProperty('--tile-glass', t.tileGlass);
+  r.setProperty('--tile-hover', t.tileHover);
+  r.setProperty('--accent', a.start);
+  r.setProperty('--accent-end', a.end);
+  r.setProperty('--accent-grad', `linear-gradient(135deg, ${a.start}, ${a.end})`);
+
+  document.querySelectorAll('#top-theme-switcher .demo-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.mode === state.colorMode);
+  });
+  document.querySelectorAll('#top-accent-switcher .accent-dot').forEach(b => {
+    b.classList.toggle('active', b.dataset.accent === state.accent);
+  });
+}
+
+function activeTab() {
+  return state.tabs.find(t => t.id === state.activeTabId) || state.tabs[0];
+}
+
+function metaForUrl(url) {
+  if (url === 'browso://home') return { title: 'Start Page', badge: 'B', color: '#0a84ff' };
+  if (url === 'browso://epub') return { title: 'EPUB Reader', badge: 'EB', color: '#30b0c7' };
+  if (url === 'browso://settings') return { title: 'Settings', badge: 'ST', color: '#30d158' };
+  if (url === 'browso://downloads') return { title: 'Downloads', badge: 'DL', color: '#5e5ce6' };
+  const host = url.replace(/^https?:\/\//, '').split('/')[0] || url;
+  return { title: host, badge: host.slice(0, 2).toUpperCase(), color: '#0a84ff' };
+}
+
+function navigateActive(rawUrl) {
+  let url = rawUrl.trim();
+  if (!url) url = 'browso://home';
+  if (!url.startsWith('browso://') && !url.startsWith('http://') && !url.startsWith('https://')) {
+    url = url.includes('.') && !url.includes(' ') ? `https://${url}` : `https://www.google.com/search?q=${encodeURIComponent(url)}`;
+  }
+  const tab = activeTab();
+  const meta = metaForUrl(url);
+  tab.url = url;
+  tab.title = meta.title;
+  tab.badge = meta.badge;
+  tab.color = meta.color;
+  tab.history = tab.history.slice(0, tab.hIdx + 1);
+  tab.history.push(url);
+  tab.hIdx = tab.history.length - 1;
+  renderAll();
+}
+
+function openNewTab(url = 'browso://home') {
+  const meta = metaForUrl(url);
+  const id = state.nextTabId++;
+  state.tabs.push({ id, url, title: meta.title, badge: meta.badge, color: meta.color, history: [url], hIdx: 0 });
+  state.activeTabId = id;
+  renderAll();
+}
+
+function closeTab(id) {
+  if (state.tabs.length <= 1) return;
+  const idx = state.tabs.findIndex(t => t.id === id);
+  if (idx === -1) return;
+  state.tabs.splice(idx, 1);
+  if (state.activeTabId === id) {
+    state.activeTabId = state.tabs[Math.max(0, idx - 1)].id;
+  }
+  renderAll();
+}
+
+function renderTabs() {
+  const strip = document.getElementById('tab-strip');
+  strip.innerHTML = '';
+  state.tabs.forEach(tab => {
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.id === state.activeTabId ? ' active' : '');
+    el.innerHTML = `
+      <span class="tab-icon" style="background:${tab.color}">${tab.badge}</span>
+      <span class="tab-title">${tab.title}</span>
+      <button type="button" class="tab-close" title="Close tab">&times;</button>
+    `;
+    el.addEventListener('click', e => {
+      if (e.target.closest('.tab-close')) closeTab(tab.id);
+      else {
+        state.activeTabId = tab.id;
+        renderAll();
+      }
+    });
+    el.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY, tab.id);
+    });
+    strip.appendChild(el);
+  });
+
+  const plus = document.createElement('button');
+  plus.type = 'button';
+  plus.className = 'new-tab-btn';
+  plus.title = 'New Tab (Ctrl+T)';
+  plus.textContent = '+';
+  plus.addEventListener('click', () => openNewTab('browso://home'));
+  strip.appendChild(plus);
+}
+
+function renderChrome() {
+  const tab = activeTab();
+  const inp = document.getElementById('omnibox-input');
+  inp.value = tab.url === 'browso://home' ? '' : tab.url;
+
+  const shield = document.getElementById('sec-dot');
+  shield.style.color = tab.url.startsWith('https://') ? '#30d158' : 'var(--muted)';
+
+  const backBtn = document.getElementById('btn-back');
+  const fwdBtn = document.getElementById('btn-fwd');
+  backBtn.disabled = tab.hIdx <= 0;
+  backBtn.style.opacity = tab.hIdx <= 0 ? '0.35' : '1';
+  fwdBtn.disabled = tab.hIdx >= tab.history.length - 1;
+  fwdBtn.style.opacity = tab.hIdx >= tab.history.length - 1 ? '0.35' : '1';
+
+  const dlBtn = document.getElementById('btn-dl');
+  const activeDl = state.downloads.find(d => d.state === 'downloading');
+  if (activeDl) {
+    dlBtn.className = 'nav-icon-btn accent-pill';
+    dlBtn.textContent = `${activeDl.pct}%`;
+  } else {
+    dlBtn.className = 'nav-icon-btn';
+    dlBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+  }
+
+  const bmBar = document.getElementById('bookmarks-bar');
+  bmBar.classList.toggle('hidden', !state.showBookmarksBar);
+  bmBar.innerHTML = '';
+  BOOKMARKS.forEach(bm => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'bm-item';
+    b.innerHTML = `<span class="bm-dot" style="background:${bm.color}">${bm.short}</span><span>${bm.label}</span>`;
+    b.addEventListener('click', () => navigateActive(bm.url));
+    bmBar.appendChild(b);
+  });
+}
+
+function renderViewport() {
+  const vp = document.getElementById('viewport');
+  const tab = activeTab();
+
+  if (tab.url === 'browso://home') {
+    const tilesHtml = SPEED_DIAL.map(t => `
+      <button type="button" class="dial-tile" data-url="${t.url}">
+        <span class="tile-squircle" style="background:${t.grad}">${t.short}</span>
+        <span class="tile-label">${t.label}</span>
+      </button>
+    `).join('');
+    const activeDlCount = state.downloads.filter(d => d.state === 'downloading').length;
+    vp.innerHTML = `
+      <div class="newtab-scene">
+        <div class="hero-block">
+          <div class="wordmark">Browso</div>
+          <div class="hero-sub">Fast, private, native Windows browser</div>
+        </div>
+        <div class="scene-search" id="scene-search-pill">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>Search or enter website name</span>
+        </div>
+        <div class="section-wrap">
+          <div class="section-eyebrow">Favorites</div>
+          <div class="dial-grid">${tilesHtml}</div>
+        </div>
+        <div class="privacy-card" id="privacy-card" style="cursor:pointer" title="Open Privacy & Shield Settings">
+          <div class="privacy-left">
+            <span class="privacy-shield-icon">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </span>
+            <div>
+              <div class="privacy-title">Privacy Report</div>
+              <div class="privacy-sub">${state.adblock ? '57,125 EasyList & popup rules active natively.' : 'Shield is currently paused in Settings.'}</div>
+            </div>
+          </div>
+          <button type="button" class="privacy-pill" id="privacy-dl-pill" style="cursor:pointer;font:inherit">${activeDlCount} active download &middot; 0 ms GDI+</button>
+        </div>
+      </div>
+    `;
+    vp.querySelector('#scene-search-pill').addEventListener('click', () => {
+      const inp = document.getElementById('omnibox-input');
+      inp.focus();
+      inp.select();
+    });
+    vp.querySelectorAll('.dial-tile').forEach(btn => {
+      btn.addEventListener('click', () => navigateActive(btn.dataset.url));
+    });
+    vp.querySelector('#privacy-card').addEventListener('click', e => {
+      if (e.target.closest('#privacy-dl-pill')) {
+        navigateActive('browso://downloads');
+      } else {
+        state.settingsSection = 'privacy';
+        navigateActive('browso://settings');
+      }
+    });
+    return;
+  }
+
+  if (tab.url === 'browso://settings') {
+    const modes = ['light', 'sepia', 'nordic', 'dark', 'oled'];
+    const labels = { light:'Light', sepia:'Sepia', nordic:'Nordic', dark:'Dark', oled:'Oled' };
+    const secTitles = {
+      appearance: 'Appearance',
+      general: 'General',
+      privacy: 'Privacy & Shield',
+      downloads: 'Downloads'
+    };
+    const q = state.settingsFilter.trim().toLowerCase();
+    const matchText = txt => !q || txt.toLowerCase().includes(q);
+    const showAppearance = q ? (matchText('color mode theme accent light sepia nordic dark oled')) : state.settingsSection === 'appearance';
+    const showGeneral = q ? (matchText('favorites bar bookmarks reopen previous tabs session')) : (state.settingsSection === 'appearance' || state.settingsSection === 'general');
+    const showPrivacy = q ? (matchText('easylist easyprivacy shield tracker hosts popup domains privacy')) : (state.settingsSection === 'appearance' || state.settingsSection === 'privacy');
+    const showDownloads = q ? (matchText('downloads multi-segment winhttp checkpoint')) : state.settingsSection === 'downloads';
+
+    vp.innerHTML = `
+      <div class="settings-layout">
+        <aside class="settings-side">
+          <input class="settings-search" id="s-filter" placeholder="Search" value="${state.settingsFilter.replace(/"/g, '&quot;')}" />
+          <button type="button" class="s-nav ${state.settingsSection === 'appearance' ? 'active' : ''}" data-sec="appearance">Appearance</button>
+          <button type="button" class="s-nav ${state.settingsSection === 'general' ? 'active' : ''}" data-sec="general">General</button>
+          <button type="button" class="s-nav ${state.settingsSection === 'privacy' ? 'active' : ''}" data-sec="privacy">Privacy &amp; Shield</button>
+          <button type="button" class="s-nav ${state.settingsSection === 'downloads' ? 'active' : ''}" data-sec="downloads">Downloads</button>
+        </aside>
+        <div class="settings-main">
+          <div class="s-hdr">
+            <div>
+              <h2 style="font-size:24px;font-weight:700;letter-spacing:-0.025em">${q ? 'Search Results' : (secTitles[state.settingsSection] || 'Appearance')}</h2>
+              <div class="s-hint">Changes apply immediately across the entire browser.</div>
+            </div>
+            <div class="s-toast" id="s-toast">Applied</div>
+          </div>
+
+          ${showAppearance ? `
+          <div class="s-card-title">Theme &amp; Accent</div>
+          <div class="s-card">
+            <div class="s-row">
+              <div>
+                <div style="font-weight:500;font-size:13.5px">Color Mode</div>
+                <div class="s-hint">Syncs native chrome, Start Page, Settings, and EPUB Reader</div>
+              </div>
+              <div class="mode-pills">
+                ${modes.map(m => `<button type="button" class="mode-pill ${state.colorMode === m ? 'active' : ''}" data-mode="${m}">${labels[m]}</button>`).join('')}
+              </div>
+            </div>
+            <div class="s-row" style="flex-direction:column;align-items:flex-start">
+              <div style="font-weight:500;font-size:13.5px;margin-bottom:6px">Accent Color</div>
+              <div class="swatch-row">
+                ${ACCENTS.map(a => `
+                  <button type="button" class="swatch-circle ${state.accent === a.id ? 'active' : ''}" data-accent="${a.id}">
+                    <span class="swatch-orb" style="background:linear-gradient(135deg,${a.start},${a.end})"></span>
+                    <span>${a.label}</span>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          </div>` : ''}
+
+          ${(showGeneral || showPrivacy) ? `
+          <div class="s-card-title">${state.settingsSection === 'privacy' ? 'Privacy & Shield' : 'Browsing & Privacy'}</div>
+          <div class="s-card">
+            ${showGeneral ? `
+            <div class="s-row">
+              <div>
+                <div style="font-weight:500;font-size:13.5px">Show Favorites Bar</div>
+                <div class="s-hint">Display quick bookmarks below the tab strip</div>
+              </div>
+              <button type="button" class="toggle ${state.showBookmarksBar ? 'on' : ''}" id="t-bm" aria-label="Toggle favorites bar"></button>
+            </div>` : ''}
+            ${showPrivacy ? `
+            <div class="s-row">
+              <div>
+                <div style="font-weight:500;font-size:13.5px">EasyList / EasyPrivacy Shield</div>
+                <div class="s-hint">Blocks 54,407 tracker hosts and 2,718 popup domains</div>
+              </div>
+              <button type="button" class="toggle ${state.adblock ? 'on' : ''}" id="t-adblock" aria-label="Toggle shield"></button>
+            </div>` : ''}
+            ${showGeneral ? `
+            <div class="s-row">
+              <div>
+                <div style="font-weight:500;font-size:13.5px">Reopen Previous Tabs</div>
+                <div class="s-hint">Restore your multi-tab session automatically on launch</div>
+              </div>
+              <button type="button" class="toggle ${state.restoreTabs ? 'on' : ''}" id="t-restore" aria-label="Toggle restore tabs"></button>
+            </div>` : ''}
+          </div>` : ''}
+
+          ${showDownloads ? `
+          <div class="s-card-title">Download Engine</div>
+          <div class="s-card">
+            <div class="s-row">
+              <div>
+                <div style="font-weight:500;font-size:13.5px">Multi-Segment WinHTTP Manager</div>
+                <div class="s-hint">4 parallel segments with crash-safe resume checkpoints</div>
+              </div>
+              <button type="button" class="apple-pill-btn primary" id="s-open-dl">Open Downloads</button>
+            </div>
+          </div>` : ''}
+
+          ${(!showAppearance && !showGeneral && !showPrivacy && !showDownloads) ? `
+          <div class="s-card">
+            <div class="s-row">
+              <div class="s-hint" style="margin:0">No settings match "${state.settingsFilter}".</div>
+            </div>
+          </div>` : ''}
+        </div>
+      </div>
+    `;
+
+    const flashToast = () => {
+      const toast = vp.querySelector('#s-toast');
+      if (!toast) return;
+      toast.classList.add('show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => toast.classList.remove('show'), 1400);
+    };
+
+    const filterInput = vp.querySelector('#s-filter');
+    if (filterInput) {
+      filterInput.addEventListener('input', e => {
+        const pos = e.target.selectionStart;
+        state.settingsFilter = e.target.value;
+        renderViewport();
+        const nextInp = vp.querySelector('#s-filter');
+        if (nextInp) { nextInp.focus(); nextInp.setSelectionRange(pos, pos); }
+      });
+    }
+    vp.querySelectorAll('.s-nav').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.settingsSection = btn.dataset.sec;
+        state.settingsFilter = '';
+        renderViewport();
+      });
+    });
+    vp.querySelectorAll('.mode-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.colorMode = btn.dataset.mode;
+        applyTheme();
+        renderAll();
+        flashToast();
+      });
+    });
+    vp.querySelectorAll('.swatch-circle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.accent = btn.dataset.accent;
+        applyTheme();
+        renderAll();
+        flashToast();
+      });
+    });
+    const tBm = vp.querySelector('#t-bm');
+    if (tBm) tBm.addEventListener('click', () => {
+      state.showBookmarksBar = !state.showBookmarksBar;
+      renderAll();
+      flashToast();
+    });
+    const tAd = vp.querySelector('#t-adblock');
+    if (tAd) tAd.addEventListener('click', () => {
+      state.adblock = !state.adblock;
+      renderAll();
+      flashToast();
+    });
+    const tRes = vp.querySelector('#t-restore');
+    if (tRes) tRes.addEventListener('click', () => {
+      state.restoreTabs = !state.restoreTabs;
+      renderAll();
+      flashToast();
+    });
+    const openDl = vp.querySelector('#s-open-dl');
+    if (openDl) openDl.addEventListener('click', () => navigateActive('browso://downloads'));
+    return;
+  }
+
+  if (tab.url === 'browso://epub') {
+    vp.innerHTML = `
+      <div class="epub-shell">
+        <div class="epub-bar">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="font-weight:600;font-size:13.5px;letter-spacing:-0.01em">Browso Books &middot; EPUB 3.0</span>
+            <span class="s-hint" style="margin:0">${state.colorMode.toUpperCase()}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <button type="button" class="apple-pill-btn" id="epub-layout">${state.epubTwoPage ? 'Two-Page Spread' : 'Single Page'}</button>
+            <button type="button" class="apple-pill-btn" id="epub-dec">A-</button>
+            <button type="button" class="apple-pill-btn" id="epub-inc">A+</button>
+          </div>
+        </div>
+        <div class="epub-spread ${state.epubTwoPage ? '' : 'single'}" style="font-size:${state.epubFontSize}px">
+          <article class="epub-page">
+            <h2>Chapter 1 — Quiet Focus</h2>
+            <p>Browso embeds a full offline EPUB 3.0 &amp; 2.0 reader directly at <strong>browso://epub</strong>. Press <strong>Ctrl+E</strong> or drop any <code>.epub</code> file straight into the window to start reading.</p>
+            <p>Switching between Light, Sepia, Nordic, Dark, and Oled immediately adapts the paper surface and typography without reloading your chapter.</p>
+          </article>
+          ${state.epubTwoPage ? `
+          <article class="epub-page">
+            <h2>Native Craft for Long Reading</h2>
+            <p>Your local library shelf, table of contents, full-text search, five-color highlights, and Web Speech narration stay private on your device.</p>
+            <p>Because each tab runs in its own dedicated controller, switching between your book and live websites preserves your exact place.</p>
+          </article>` : ''}
+        </div>
+      </div>
+    `;
+    vp.querySelector('#epub-layout').addEventListener('click', () => {
+      state.epubTwoPage = !state.epubTwoPage;
+      renderViewport();
+    });
+    vp.querySelector('#epub-dec').addEventListener('click', () => {
+      state.epubFontSize = Math.max(12, state.epubFontSize - 1);
+      renderViewport();
+    });
+    vp.querySelector('#epub-inc').addEventListener('click', () => {
+      state.epubFontSize = Math.min(20, state.epubFontSize + 1);
+      renderViewport();
+    });
+    return;
+  }
+
+  if (tab.url === 'browso://downloads') {
+    vp.innerHTML = `
+      <div class="dl-wrap">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <h2 style="font-size:24px;font-weight:700;letter-spacing:-0.025em">Downloads</h2>
+          <button type="button" class="apple-pill-btn primary" id="dl-sim-step">${state.downloads[0].pct >= 100 ? 'Restart Demo Download' : 'Advance +12%'}</button>
+        </div>
+        <div class="s-hint">Native multi-segment WinHTTP downloader with crash-safe checkpoints.</div>
+        ${state.downloads.map(d => `
+          <div class="dl-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+              <strong style="font-size:13.5px">${d.name}</strong>
+              <span class="s-hint" style="margin:0">${d.segments} segments &middot; ${d.speed}</span>
+            </div>
+            <div class="dl-bar-track"><div class="dl-bar-fill" style="width:${d.pct}%"></div></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+              <span style="color:var(--muted)">${d.pct}% &middot; ${d.state}</span>
+              ${d.pct < 100 ? `<button type="button" class="apple-pill-btn" data-toggle-dl="${d.id}">${d.state === 'paused' ? 'Resume' : 'Pause'}</button>` : '<span style="color:#30d158;font-weight:600">Verified SHA-256</span>'}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    vp.querySelector('#dl-sim-step').addEventListener('click', () => {
+      const d = state.downloads[0];
+      if (d.pct >= 100) {
+        d.pct = 16;
+        d.state = 'downloading';
+        d.speed = '18.4 MB/s';
+        renderAll();
+        return;
+      }
+      if (d.state === 'paused') {
+        d.state = 'downloading';
+        d.speed = '18.4 MB/s';
+      }
+      d.pct = Math.min(100, d.pct + 12);
+      if (d.pct === 100) { d.state = 'done'; d.speed = 'Completed'; }
+      renderAll();
+    });
+    vp.querySelectorAll('[data-toggle-dl]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const d = state.downloads.find(x => x.id === btn.dataset.toggleDl);
+        if (d && d.pct < 100) {
+          d.state = d.state === 'paused' ? 'downloading' : 'paused';
+          d.speed = d.state === 'paused' ? 'Paused' : '18.4 MB/s';
+          renderAll();
+        }
+      });
+    });
+    return;
+  }
+
+  vp.innerHTML = `
+    <div class="web-wrap">
+      <div style="font-size:12px;color:#30d158;font-weight:600;margin-bottom:8px">HTTPS Verified &middot; Dedicated Tab Controller #${tab.id}</div>
+      <h1>${tab.title}</h1>
+      <p>Loaded through Browso's native Win32 <code>EDIT</code> smart search bar at <strong>${tab.url}</strong>. Switching tabs preserves scroll position, forms, and media playback without reloading.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="apple-pill-btn primary" id="web-go-home">Start Page</button>
+        <button type="button" class="apple-pill-btn" id="web-go-epub">Open EPUB Reader</button>
+      </div>
+    </div>
+  `;
+  vp.querySelector('#web-go-home').addEventListener('click', () => navigateActive('browso://home'));
+  vp.querySelector('#web-go-epub').addEventListener('click', () => navigateActive('browso://epub'));
+}
+
+function showContextMenu(x, y, tabId) {
+  const menu = document.getElementById('ctx-menu');
+  menu.innerHTML = `
+    <button type="button" class="ctx-item" data-act="new"><span>New Tab</span><span class="ctx-kbd">Ctrl+T</span></button>
+    <button type="button" class="ctx-item" data-act="dup"><span>Duplicate Tab</span></button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="ctx-item" data-act="close"><span>Close Tab</span><span class="ctx-kbd">Ctrl+W</span></button>
+    <button type="button" class="ctx-item" data-act="others"><span>Close Other Tabs</span></button>
+  `;
+  menu.style.left = Math.min(x, window.innerWidth - 224) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - 170) + 'px';
+  menu.classList.add('open');
+
+  menu.querySelectorAll('.ctx-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      menu.classList.remove('open');
+      const act = btn.dataset.act;
+      const t = state.tabs.find(x => x.id === tabId);
+      if (act === 'new') openNewTab('browso://home');
+      else if (act === 'dup' && t) openNewTab(t.url);
+      else if (act === 'close') closeTab(tabId);
+      else if (act === 'others' && t) {
+        state.tabs = [t];
+        state.activeTabId = t.id;
+        renderAll();
+      }
+    });
+  });
+}
+
+function setSurface(surface) {
+  state.surface = surface;
+  document.getElementById('browser-frame').classList.toggle('hidden', surface !== 'browser');
+  document.getElementById('setup-frame').classList.toggle('hidden', surface !== 'setup');
+  document.querySelectorAll('#surface-switcher .demo-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.surface === surface);
+  });
+}
+
+function runSetupAnimation() {
+  const fill = document.getElementById('setup-progress-fill');
+  const stage = document.getElementById('setup-stage');
+  const cta = document.getElementById('setup-cta');
+  if (state.setupState === 'done') {
+    state.setupState = 'idle';
+    fill.style.width = '0%';
+    fill.style.background = '#0a84ff';
+    stage.textContent = 'Install to %LOCALAPPDATA%\\Programs\\Browso';
+    cta.textContent = 'Install Browso';
+    setSurface('browser');
+    return;
+  }
+  if (state.setupState === 'installing') return;
+  state.setupState = 'installing';
+  cta.textContent = 'Installing...';
+  const steps = [
+    { pct: 25, text: 'Preparing Browso package...' },
+    { pct: 64, text: 'Installing Browso.exe atomically...' },
+    { pct: 88, text: 'Creating Desktop & Start Menu shortcuts...' },
+    { pct: 100, text: 'Browso is ready to browse.' }
+  ];
+  let idx = 0;
+  clearInterval(state.setupTimer);
+  state.setupTimer = setInterval(() => {
+    const s = steps[idx++];
+    fill.style.width = s.pct + '%';
+    stage.textContent = s.text;
+    if (idx >= steps.length) {
+      clearInterval(state.setupTimer);
+      fill.style.background = '#30d158';
+      cta.textContent = 'Launch Browso';
+      state.setupState = 'done';
+    }
+  }, 550);
+}
+
+function renderAll() {
+  renderTabs();
+  renderChrome();
+  renderViewport();
+}
+
+const accentWrap = document.getElementById('top-accent-switcher');
+ACCENTS.forEach(a => {
+  const dot = document.createElement('button');
+  dot.type = 'button';
+  dot.className = 'accent-dot' + (a.id === state.accent ? ' active' : '');
+  dot.dataset.accent = a.id;
+  dot.title = a.label;
+  dot.style.background = `linear-gradient(135deg, ${a.start}, ${a.end})`;
+  dot.addEventListener('click', () => {
+    state.accent = a.id;
+    applyTheme();
+    renderAll();
+  });
+  accentWrap.appendChild(dot);
+});
+
+document.querySelectorAll('#surface-switcher .demo-btn').forEach(b => {
+  b.addEventListener('click', () => setSurface(b.dataset.surface));
+});
+document.querySelectorAll('#top-theme-switcher .demo-btn').forEach(b => {
+  b.addEventListener('click', () => {
+    state.colorMode = b.dataset.mode;
+    applyTheme();
+    renderAll();
+  });
+});
+
+document.getElementById('omnibox-form').addEventListener('submit', e => {
+  e.preventDefault();
+  navigateActive(document.getElementById('omnibox-input').value);
+});
+document.getElementById('btn-back').addEventListener('click', () => {
+  const t = activeTab();
+  if (t.hIdx > 0) {
+    t.hIdx--;
+    t.url = t.history[t.hIdx];
+    Object.assign(t, metaForUrl(t.url));
+    renderAll();
+  }
+});
+document.getElementById('btn-fwd').addEventListener('click', () => {
+  const t = activeTab();
+  if (t.hIdx < t.history.length - 1) {
+    t.hIdx++;
+    t.url = t.history[t.hIdx];
+    Object.assign(t, metaForUrl(t.url));
+    renderAll();
+  }
+});
+document.getElementById('btn-reload').addEventListener('click', () => renderAll());
+document.getElementById('btn-home').addEventListener('click', () => navigateActive('browso://home'));
+document.getElementById('btn-dl').addEventListener('click', () => navigateActive('browso://downloads'));
+document.getElementById('btn-epub').addEventListener('click', () => navigateActive('browso://epub'));
+document.getElementById('btn-settings').addEventListener('click', () => navigateActive('browso://settings'));
+document.getElementById('btn-diag').addEventListener('click', () => navigateActive('https://example.com'));
+document.getElementById('setup-cta').addEventListener('click', runSetupAnimation);
+
+document.addEventListener('click', e => {
+  if (!e.target.closest('#ctx-menu')) {
+    document.getElementById('ctx-menu').classList.remove('open');
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    document.getElementById('ctx-menu').classList.remove('open');
+    const inp = document.getElementById('omnibox-input');
+    if (document.activeElement === inp) inp.blur();
+    return;
+  }
+  if (!(e.ctrlKey || e.metaKey)) return;
+  const k = e.key.toLowerCase();
+  if (k === 't') { e.preventDefault(); setSurface('browser'); openNewTab('browso://home'); }
+  else if (k === 'w') { e.preventDefault(); closeTab(activeTab().id); }
+  else if (k === 'e') { e.preventDefault(); setSurface('browser'); navigateActive('browso://epub'); }
+  else if (k === ',') { e.preventDefault(); setSurface('browser'); navigateActive('browso://settings'); }
+  else if (k === 'l') {
+    e.preventDefault();
+    setSurface('browser');
+    const inp = document.getElementById('omnibox-input');
+    inp.focus();
+    inp.select();
+  }
+});
+
+applyTheme();
+renderAll();
+</script>
+</body>
+</html>
