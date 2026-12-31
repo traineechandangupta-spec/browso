@@ -595,12 +595,12 @@ impl RangeEngine {
                 }
             }
             let resume_offset = match (resume, part_meta_len) {
-                (Some(r), Some(existing)) if existing > 0 && r.validators_match(&probe) => {
-                    if total_opt.map(|t| existing < t).unwrap_or(true) {
-                        existing
-                    } else {
-                        0
-                    }
+                (Some(r), Some(existing))
+                    if existing > 0
+                        && r.validators_match(&probe)
+                        && total_opt.map(|t| existing < t).unwrap_or(true) =>
+                {
+                    existing
                 }
                 _ => 0,
             };
