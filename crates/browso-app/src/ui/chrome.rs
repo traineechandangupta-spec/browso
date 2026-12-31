@@ -268,7 +268,7 @@ pub mod gdiplus_paint {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY,
         DeleteDC, DeleteObject, DrawTextW, FillRect, SelectObject, SetBkMode, SetTextColor,
         DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC, SRCCOPY, TRANSPARENT,
     };
@@ -424,7 +424,7 @@ pub mod gdiplus_paint {
             // 2. Crisp Segoe UI text labels
             let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
             let font = CreateFontW(
-                -13, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0,
+                -13, 0, 0, 0, 400, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0,
                 PCWSTR(font_name.as_ptr()),
             );
             let old_font = SelectObject(mem_dc, font.into());

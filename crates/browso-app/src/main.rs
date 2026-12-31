@@ -148,7 +148,7 @@ mod platform_win {
         POINT, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
+        BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, DeleteObject, EndPaint,
         InvalidateRect, SetBkColor, SetTextColor, HBRUSH, HDC, HFONT, PAINTSTRUCT,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -458,10 +458,10 @@ mod platform_win {
             0,
             0,
             0,
-            0,
-            0,
-            0,
-            5,
+            FONT_CHARSET(0),
+            FONT_OUTPUT_PRECISION(0),
+            FONT_CLIP_PRECISION(0),
+            FONT_QUALITY(5),
             0,
             PCWSTR(font_name.as_ptr()),
         );

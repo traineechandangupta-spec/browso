@@ -109,7 +109,7 @@ mod gui_win {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC,
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY,
         DeleteObject, DrawTextW, EndPaint, InvalidateRect, SelectObject, SetBkMode, SetTextColor,
         DT_CENTER, DT_SINGLELINE, DT_VCENTER, HDC, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
@@ -118,7 +118,7 @@ mod gui_win {
         GdipCreateLineBrushFromRectI, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush,
         GdipDeleteGraphics, GdipDeletePath, GdipFillEllipseI, GdipFillPath, GdipFillRectangleI,
         GdipSetSmoothingMode, GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBrush,
-        GpGraphics, GpLineGradient, GpPath, GpRect, GpSolidFill, LinearGradientModeVertical,
+        GpGraphics, GpLineGradient, GpPath, GpSolidFill, Rect, LinearGradientModeVertical,
         SmoothingModeAntiAlias, WrapModeTileFlipXY,
     };
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
@@ -294,7 +294,7 @@ mod gui_win {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
 
             // 1. Sleek Apple-dark vertical backdrop
-            let bg_rect = GpRect { X: 0, Y: 0, Width: w, Height: h };
+            let bg_rect = Rect { X: 0, Y: 0, Width: w, Height: h };
             let mut grad: *mut GpLineGradient = std::ptr::null_mut();
             if GdipCreateLineBrushFromRectI(
                 &bg_rect,
@@ -363,9 +363,9 @@ mod gui_win {
 
         // 5. Crisp Segoe UI typography
         let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-        let title_font = CreateFontW(-34, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
-        let sub_font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
-        let btn_font = CreateFontW(-15, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
+        let title_font = CreateFontW(-34, 0, 0, 0, 600, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0, PCWSTR(font_name.as_ptr()));
+        let sub_font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0, PCWSTR(font_name.as_ptr()));
+        let btn_font = CreateFontW(-15, 0, 0, 0, 600, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0, PCWSTR(font_name.as_ptr()));
 
         let _ = SetBkMode(mem_dc, TRANSPARENT);
         let old_font = SelectObject(mem_dc, title_font.into());

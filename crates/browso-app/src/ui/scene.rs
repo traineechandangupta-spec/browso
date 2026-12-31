@@ -126,7 +126,7 @@ pub mod gdiplus_scene {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{COLORREF, RECT};
     use windows::Win32::Graphics::Gdi::{
-        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject,
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, DeleteObject,
         DrawTextW, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
         DT_SINGLELINE, DT_VCENTER, HDC, SRCCOPY, TRANSPARENT,
     };
@@ -134,7 +134,7 @@ pub mod gdiplus_scene {
         FillModeAlternate, GdipAddPathArcI, GdipClosePathFigure, GdipCreateFromHDC,
         GdipCreateLineBrushFromRectI, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush,
         GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipFillRectangleI, GdipSetSmoothingMode,
-        GpBrush, GpGraphics, GpLineGradient, GpPath, GpRect, GpSolidFill,
+        GpBrush, GpGraphics, GpLineGradient, GpPath, GpSolidFill, Rect,
         LinearGradientModeVertical, SmoothingModeAntiAlias, WrapModeTileFlipXY,
     };
 
@@ -167,7 +167,7 @@ pub mod gdiplus_scene {
                 let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
 
                 // 1. Smooth theme-matched vertical gradient backdrop
-                let bg_rect = GpRect {
+                let bg_rect = Rect {
                     X: 0,
                     Y: 0,
                     Width: width,
@@ -233,9 +233,9 @@ pub mod gdiplus_scene {
 
             // 5. Crisp ClearType typography
             let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-            let title_font = CreateFontW(-36, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
-            let body_font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
-            let small_font = CreateFontW(-12, 0, 0, 0, 600, 0, 0, 0, 0, 0, 0, 5, 0, PCWSTR(font_name.as_ptr()));
+            let title_font = CreateFontW(-36, 0, 0, 0, 600, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0, PCWSTR(font_name.as_ptr()));
+            let body_font = CreateFontW(-14, 0, 0, 0, 400, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0, PCWSTR(font_name.as_ptr()));
+            let small_font = CreateFontW(-12, 0, 0, 0, 600, 0, 0, 0, FONT_CHARSET(0), FONT_OUTPUT_PRECISION(0), FONT_CLIP_PRECISION(0), FONT_QUALITY(5), 0, PCWSTR(font_name.as_ptr()));
 
             let _ = SetBkMode(mem_dc, TRANSPARENT);
             let old_font = SelectObject(mem_dc, title_font.into());

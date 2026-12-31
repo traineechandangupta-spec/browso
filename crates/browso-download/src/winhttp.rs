@@ -119,7 +119,7 @@ mod win_backend {
         WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
         WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE,
+        WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
         WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, WINHTTP_QUERY_ACCEPT_RANGES,
         WINHTTP_QUERY_CONTENT_DISPOSITION, WINHTTP_QUERY_CONTENT_LENGTH,
         WINHTTP_QUERY_CONTENT_RANGE, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
@@ -208,7 +208,7 @@ mod win_backend {
 
         let method_h = HSTRING::from(method);
         let path_h = HSTRING::from(&parsed.path_and_query);
-        let flags = if parsed.is_https { WINHTTP_FLAG_SECURE } else { 0 };
+        let flags = if parsed.is_https { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let req_raw = unsafe {
             WinHttpOpenRequest(
                 connection.0,
@@ -236,11 +236,11 @@ mod win_backend {
         }
 
         if let Some(hdrs) = extra_headers {
-            let hdrs_h = HSTRING::from(hdrs);
+            let hdrs_wide: Vec<u16> = hdrs.encode_utf16().collect();
             unsafe {
                 let _ = WinHttpAddRequestHeaders(
                     request.0,
-                    hdrs_h.as_wide(),
+                    &hdrs_wide,
                     WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
                 );
             }
@@ -262,7 +262,7 @@ mod win_backend {
                 PCWSTR::null(),
                 Some(&mut status as *mut u32 as *mut c_void),
                 &mut status_len,
-                None,
+                std::ptr::null_mut(),
             )
             .map_err(|_| RangeError::Io(io::Error::last_os_error()))?;
         }
@@ -273,7 +273,7 @@ mod win_backend {
     fn query_header_string(req: &HInternet, query: u32) -> Option<String> {
         let mut len: u32 = 0;
         unsafe {
-            let _ = WinHttpQueryHeaders(req.0, query, PCWSTR::null(), None, &mut len, None);
+            let _ = WinHttpQueryHeaders(req.0, query, PCWSTR::null(), None, &mut len, std::ptr::null_mut());
         }
         if len == 0 {
             return None;
@@ -287,7 +287,7 @@ mod win_backend {
                 PCWSTR::null(),
                 Some(buf.as_mut_ptr() as *mut c_void),
                 &mut actual_len,
-                None,
+                std::ptr::null_mut(),
             )
             .is_ok()
         };
