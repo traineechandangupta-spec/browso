@@ -117,19 +117,16 @@ pub fn convert_srt_to_vtt(srt: &str) -> String {
         for line in lines {
             if line.contains("-->") {
                 out.push_str(&line.replace(',', "."));
-                out.push('
-');
+                out.push('\n');
                 emitted = true;
             } else {
                 out.push_str(line);
-                out.push('
-');
+                out.push('\n');
                 emitted = true;
             }
         }
         if emitted {
-            out.push('
-');
+            out.push('\n');
         }
     }
     out

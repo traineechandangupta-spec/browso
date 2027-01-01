@@ -103,13 +103,13 @@ impl FaviconCache {
                 format!("https://{host}/favicon.ico"),
                 format!("https://www.google.com/s2/favicons?domain={host}&sz=32"),
             ];
+            let cancel = browso_runtime::CancellationToken::new();
             for endpoint in candidates {
-                if let Ok(resp) = client.get_range(&endpoint, 0, Some(256 * 1024)) {
-                    if (200..300).contains(&resp.status) && resp.body.len() >= 16 {
-                        let _ = tx_c.send(WorkerEvent::FaviconLoaded {
-                            host,
-                            bytes: resp.body,
-                        });
+                if let Ok(reader) = client.fetch_range(&endpoint, 0, Some(256 * 1024), &cancel) {
+                    use std::io::Read;
+                    let mut bytes = Vec::new();
+                    if reader.take(256 * 1024).read_to_end(&mut bytes).is_ok() && bytes.len() >= 16 {
+                        let _ = tx_c.send(WorkerEvent::FaviconLoaded { host, bytes });
                         wk.signal();
                         return;
                     }

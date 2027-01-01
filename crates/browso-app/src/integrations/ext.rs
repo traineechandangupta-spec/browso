@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use browso_core::model::{ExtensionRecord, ExtensionsState};
 use browso_download::default_http_client;
+use browso_runtime::CancellationToken;
 
 const MAX_CRX_BYTES: usize = 32 * 1024 * 1024; // 32 MB download cap
 const MAX_UNPACKED_BYTES: u64 = 64 * 1024 * 1024; // 64 MB extracted cap
@@ -114,7 +115,8 @@ pub fn install_from_chrome_web_store(
     let ext_id = parse_extension_id(id_or_url)?;
     let url = build_crx3_download_url(&ext_id);
     let client = default_http_client();
-    let mut reader = client.get_range(&url, None)?;
+    let cancel = CancellationToken::new();
+    let mut reader = client.fetch_range(&url, 0, None, &cancel).map_err(|e| format!("CRX3 fetch failed: {e}"))?;
     let mut crx_bytes = Vec::new();
     let mut chunk = [0u8; 32 * 1024];
     loop {

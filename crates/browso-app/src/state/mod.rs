@@ -20,7 +20,7 @@ use browso_runtime::pool::{ComputePool, WorkerEvent};
 use browso_runtime::telemetry::Telemetry;
 
 use crate::engine::downloads::{render_downloads_html_with_settings, DownloadManager};
-use crate::engine::webview::{WebViewHost, WebViewShared};
+use crate::engine::webview::WebViewHost;
 use crate::import::browser_import::import_bookmarks_from_browser;
 use crate::integrations::ext::{
     install_from_chrome_web_store, install_unpacked_extension, remove_extension, toggle_extension,
@@ -1317,7 +1317,7 @@ mod tests {
         let (tx, _rx) = ComputePool::create_channel();
         let wakeup = CoalescedWakeup::new(Arc::new(FnWakeup(|| {})));
         let telemetry = Telemetry::new();
-        let shared = WebViewShared::new("nonce", true, telemetry.clone(), tx.clone(), wakeup.clone());
+        let shared = crate::engine::webview::WebViewShared::new("nonce", true, telemetry.clone(), tx.clone(), wakeup.clone());
         let persist = PersistWorker::start(dir.clone());
         let mut tabs = TabManager::new();
         tabs.open_tab("browso://home", TabKind::Normal);
@@ -1327,7 +1327,7 @@ mod tests {
             Settings::default(),
             tabs,
             FilterEngine::new(),
-            DownloadQueue::new(4),
+            DownloadQueue::new(),
             DownloadManager::new(tx, wakeup),
             persist.handle(),
             telemetry,

@@ -524,7 +524,7 @@ mod win_impl {
                         String::new()
                     };
 
-                    let mut is_success = windows::Win32::Foundation::BOOL(1);
+                    let mut is_success = windows::core::BOOL(1);
                     let _ = unsafe { args.IsSuccess(&mut is_success) };
                     if is_success.as_bool() {
                         if !uri.is_empty() && uri != "about:blank" {

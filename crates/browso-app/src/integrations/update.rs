@@ -3,7 +3,8 @@
 
 use std::io::Read;
 
-use browso_core::semver_check::is_newer;
+use browso_core::semver_check::is_newer_release;
+use browso_runtime::CancellationToken;
 use browso_download::default_http_client;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -28,7 +29,7 @@ pub fn parse_github_release(json_text: &str, current_version: &str) -> Result<Op
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim_start_matches('v');
-    if tag.is_empty() || !is_newer(current_version, tag) {
+    if tag.is_empty() || !is_newer_release(current_version, tag, false).unwrap_or(false) {
         return Ok(None);
     }
     let assets = val.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
@@ -59,7 +60,8 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>, String> {
     }
     let url = format!("https://api.github.com/repos/{}/releases/latest", UPDATE_REPO.trim());
     let client = default_http_client();
-    let mut reader = client.get_range(&url, None)?;
+    let cancel = CancellationToken::new();
+    let mut reader = client.fetch_range(&url, 0, None, &cancel).map_err(|e| format!("update fetch failed: {e}"))?;
     let mut body = String::new();
     reader
         .read_to_string(&mut body)

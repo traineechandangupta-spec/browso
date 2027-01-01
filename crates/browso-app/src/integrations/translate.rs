@@ -3,6 +3,7 @@
 use std::io::Read;
 
 use browso_download::default_http_client;
+use browso_runtime::CancellationToken;
 
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
@@ -51,7 +52,8 @@ pub fn translate_text(text: &str, target_lang: &str) -> Result<String, String> {
     }
     let url = build_translate_url(trimmed, target_lang);
     let client = default_http_client();
-    let mut reader = client.get_range(&url, None)?;
+    let cancel = CancellationToken::new();
+    let mut reader = client.fetch_range(&url, 0, None, &cancel).map_err(|e| format!("translate fetch failed: {e}"))?;
     let mut body = String::new();
     reader
         .read_to_string(&mut body)
